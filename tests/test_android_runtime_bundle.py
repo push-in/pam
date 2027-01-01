@@ -5,7 +5,7 @@ directory, so a runtime left there (8.5.8-r1, committed by mistake, replaced
 by a security release) shipped in every pam-android-runtime.tar.gz and onto
 the disk of every app that installed it.
 
-Each runtime also carries THIRD-PARTY-NOTICES (card #534): every app links
+Each runtime also carries THIRD-PARTY-NOTICES: every app links
 libphp.a, so the app's notices take PHP's license texts from it.
 """
 

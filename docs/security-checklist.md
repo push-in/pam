@@ -148,9 +148,9 @@ O `Required security` (`required-gates.yml`) e o `Dependency audit`
   comparar, bloqueia.
 - Aviso só para resultado: rede fora depois das tentativas, lock inválido ou
   saída que não é o JSON do Composer falham o job, mesmo numa fixture.
-- Advisory em fixture que deixa a `main` ou o noturno vermelho vira card no
-  `push-in/pam-team` (`tipo:security`, `area:core`, com o ID do advisory), e o
-  bump do lock entra no trem seguinte. O resumo do job repete essa instrução.
+- Advisory em fixture que deixa a `main` ou o noturno vermelho vira um item de
+  segurança do core, com o ID do advisory, e o bump do lock entra no trem
+  seguinte. O resumo do job repete essa instrução.
 
 Para rodar localmente: `python3 .github/audit/composer-audit-gate.py
 --working-dir=compat/laravel-smoke --event=push` e

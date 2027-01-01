@@ -844,7 +844,7 @@ def keeps_inertia_shared_props_to_their_own_request():
     # factory on the root application, and the page's middleware shares
     # `flash` only with a visitor who has one. Every request used that one
     # factory, so the next visitor, with no session, got the previous
-    # visitor's flash (push-in/pam-team#250). The prop shared at boot stays.
+    # visitor's flash. The prop shared at boot stays.
     with LaravelProcess(
         extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
     ) as pam:
@@ -866,7 +866,7 @@ def keeps_inertia_shared_props_to_their_own_request():
 
 def resets_the_inertia_state_the_boot_made():
     # What a request changes on Inertia's objects made at boot stayed for the
-    # next visitors (push-in/pam-team#250): an Inertia::scroll() shared at boot
+    # next visitors: an Inertia::scroll() shared at boot
     # rendered the first visitor's data to everyone, with one more mergeProps
     # entry per page, and so did one wrapped in an Inertia::always(); a toast shared through the factory a boot service holds
     # reached the next visitors; and the SSR gateway's exclusions grew by a
@@ -1047,7 +1047,7 @@ def runs_no_php_for_the_requests_a_worker_holds_after_an_exit():
     # The worker drains, but a request it already held on a keep-alive
     # connection ran on that engine: the next client got the previous
     # client's page, or ran inside its transaction and lost its own writes
-    # after a 200 (push-in/pam-team#361). It gets 503 with Retry-After
+    # after a 200. It gets 503 with Retry-After
     # instead, and retries on a fresh worker.
     failures = []
     for case in (
@@ -1248,7 +1248,7 @@ def stops_a_timed_out_request_without_leaking_it_to_the_next():
     # comes meanwhile, on a keep-alive connection the worker already served.
     # The deadline interrupt throws Pam\Http\RequestTimedOut into A, and A
     # gets 504. The fatal error of max_execution_time skipped every finally:
-    # B got Alice's page, and ran inside her transaction (push-in/pam-team#338).
+    # B got Alice's page, and ran inside her transaction.
     # A finally the exception runs can itself be cut short, so the worker runs
     # no more PHP after it: B gets 503 with Retry-After and retries on a fresh
     # worker (ADR 0019). Here pam runs one process, which the drain stops, so

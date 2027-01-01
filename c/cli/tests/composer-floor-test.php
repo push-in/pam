@@ -2,8 +2,7 @@
 
 declare(strict_types=1);
 
-// `pam composer` never runs a Composer below the release floor without a word
-// (push-in/pam-team#371): an old `composer` on PATH is passed over for a
+// `pam composer` never runs a Composer below the release floor without a word: an old `composer` on PATH is passed over for a
 // verified download, the cached copy updates itself, and $PAM_COMPOSER and an
 // offline machine get PAM-W003. The fake Composers are PHP scripts, run through
 // PHP_BINARY as `pam composer` runs the real one.
@@ -26,7 +25,7 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
 foreach ([
     ['2.9.5', true], ['2.11.3', true], ['2.11.4', false], ['2.12.0', false], ['2.12.0-RC1', false],
     // The 2.2 LTS line has no floor of its own: its support ends on 2026-12-31
-    // and it only exists for PHP < 7.2.5 (push-in/pam-team#503).
+    // and it only exists for PHP < 7.2.5.
     ['2.2.33', true], ['2.2.34', true], ['2.2.99', true], ['1.10.27', true], [null, true],
 ] as [$version, $below]) {
     $check(Composer::belowFloor($version) === $below, 'belowFloor(' . var_export($version, true) . ') must be ' . var_export($below, true));

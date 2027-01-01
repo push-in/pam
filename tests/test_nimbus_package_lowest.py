@@ -182,7 +182,7 @@ class NimbusPackageLowestTest(unittest.TestCase):
     def test_a_floor_kept_out_by_a_locked_library_fails(self) -> None:
         # The first update locks vendor/lib 2.0.0 (with fake-core 1.1.0); without -W the
         # lowest pass cannot take fake-core 1.0.0, which needs vendor/lib ^1, and used to
-        # pass on 1.1.0 without testing the floor (QA of push-in/pam-team#1062).
+        # pass on 1.1.0 without testing the floor.
         self.publish_core_with_a_library()
         self.package("^1.0", extra={"vendor/lib": "^1.0 || ^2.0"})
         result = self.run_script()

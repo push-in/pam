@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build PCRE2 from the pinned source the static engine uses (card #348): the
+# Build PCRE2 from the pinned source the static engine uses: the
 # shared library of the Linux PHP bundle (the shared aarch64 release and the
 # development and CI bundle of scripts/build-c.sh), and the static library of
-# the Android, iOS, tvOS and macOS PHP runtimes (card #862).
+# the Android, iOS, tvOS and macOS PHP runtimes.
 #
 #   c/tools/build-pcre2.sh fetch            download and check the source only
 #   c/tools/build-pcre2.sh shared <prefix>  <prefix>/lib/libpcre2-8.so.0, with

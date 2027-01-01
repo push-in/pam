@@ -6,10 +6,10 @@ use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Http\Server;
 
-// A user stream wrapper of the bootstrap that a request unregisters
-// (push-in/pam-team#1300, after #1242). The worker holds a reference to its
-// resource and puts it back for the later requests. On a PHP where it cannot
-// hold one (a build with PAMC_TEST_UNKNOWN_STREAM_FACTORY=1, see check.sh),
+// A user stream wrapper of the bootstrap that a request unregisters. The
+// worker holds a reference to its resource and puts it back for the later
+// requests. On a PHP where it cannot hold one (a build with
+// PAMC_TEST_UNKNOWN_STREAM_FACTORY=1, see check.sh),
 // the scheme stays removed instead of coming back as a dangling pointer.
 
 /** Serves `<?php return 42;` for any path. */

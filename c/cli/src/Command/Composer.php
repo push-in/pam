@@ -35,10 +35,9 @@ final class Composer implements Command
      * release (2026-12-09). It fixes 11 security issues (GHSA-9hpw-685q-356f
      * among them); older releases also miss earlier fixes such as
      * GHSA-374h-4mh9-7rpm (2.11.3) and CVE-2026-84361 (2.10.3). Ubuntu's
-     * composer 2.9.5 is affected by eight advisories that Packagist lists
-     * (push-in/pam-team#371). The 2.2 LTS line has no floor of its own: it
+     * composer 2.9.5 is affected by eight advisories that Packagist lists. The 2.2 LTS line has no floor of its own: it
      * exists for PHP < 7.2.5, its support ends on 2026-12-31, and PAM runs
-     * PHP 8.5 (push-in/pam-team#503).
+     * PHP 8.5.
      */
     public const FLOOR = '2.11.4';
 

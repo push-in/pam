@@ -7,7 +7,7 @@ use Pam\Task\ProcessPool;
 // Outside the request Fiber (CLI scripts, futures) a ProcessPool timeout
 // kills the descendants of the command too, while the child stays in the
 // caller's process group: a signal to the job (Ctrl+C, a closed terminal)
-// still reaches it (push-in/pam-team#916). Linux only: it reads ps(1) state.
+// still reaches it. Linux only: it reads ps(1) state.
 
 /** Polls until $pid is gone or a zombie. */
 $gone = static function (int $pid): string {

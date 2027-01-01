@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Pam\WS\RedisStreamsAdapter with phpredis (board #991): a stand-in \Redis
+ * Pam\WS\RedisStreamsAdapter with phpredis: a stand-in \Redis
  * class records what the adapter asks of the extension and answers like it.
  * The official builds have no phpredis; there the adapter uses
  * Pam\Redis\Client (tests/e2e/http/ws-redis-streams).

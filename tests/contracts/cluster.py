@@ -496,7 +496,7 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
     # timer used to close the connection with the request unread, and the
     # client got a reset. The timeout reached the stuck code, so the answer is
     # 503 with Retry-After, and the client retries on the replacement (ADR
-    # 0019, push-in/pam-team#338).
+    # 0019).
     # /block sleeps, and the master's SIGTERM ends the sleep. /spin and
     # /block-retrying keep the PHP thread in a loop that only the watchdog's
     # interrupt stops, with Pam\Http\RequestTimedOut; the loop used to run
@@ -569,7 +569,7 @@ def a_request_that_exits_leaves_nothing_to_the_requests_the_worker_holds(context
     # open transaction and the template sections of another client). The
     # worker drains. A request it already holds on a keep-alive connection
     # must not run PHP there: 503 with Retry-After, and the client retries on
-    # the replacement (push-in/pam-team#361). The fixture closes a keep-alive
+    # the replacement. The fixture closes a keep-alive
     # connection idle for headerReadTimeoutMs: the held one gets 10 s.
     cluster = ClusterProcess(context, 1000, 1, environment={"PAM_TEST_HEADER_READ_TIMEOUT": "10000"})
     held = http.client.HTTPConnection("127.0.0.1", cluster.port, timeout=8)
@@ -606,7 +606,7 @@ def a_worker_stuck_in_cpu_serves_the_connections_it_holds_and_exits_at_once(cont
     # other two send GET /ping. The watchdog's interrupt stops the loop at the
     # deadline: the worker reads and answers both GETs with 503 and
     # Retry-After (the exception reached PHP code, so the engine runs no more
-    # PHP: ADR 0019, push-in/pam-team#338), never with a reset, and its
+    # PHP: ADR 0019), never with a reset, and its
     # process is gone within 2 s of the deadline. Without it, the loop spun on until --graceful-timeout (3 s
     # after the replacement is ready) killed the worker with both connections.
     cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, environment={
@@ -697,7 +697,7 @@ def a_timed_out_request_runs_its_finally_blocks_and_the_worker_drains(context):
     # runs (with the fatal error of max_execution_time, the bailout skipped
     # every finally). Nothing tells what the exception cut short, so the
     # request the worker holds gets 503 with Retry-After and runs on the
-    # replacement (ADR 0019, push-in/pam-team#338).
+    # replacement (ADR 0019).
     answers, gone, tail = stuck_worker_with_held_connection(context, "/spin-cleanup", "/ping?query=held")
     ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin-cleanup: %s\n%s" % (short(answers[0]), tail))
     ensure("pam-test: /spin-cleanup ran its finally" in tail, "the finally did not run\n%s" % tail)
@@ -753,7 +753,7 @@ def a_handler_that_swallows_the_timeout_is_stopped_by_a_fatal_error(context):
     ensure(gone is not None and gone < 4.0, "the stuck worker lived %s s after the request\n%s"
            % ("over 20" if gone is None else "%.1f" % gone, tail))
     # A held request is never reset; after the fatal error no PHP should
-    # serve it (push-in/pam-team#361 answers it 503 with Retry-After).
+    # serve it (answers it 503 with Retry-After).
     served = answers[1].startswith("HTTP/1.1 200") or (
         answers[1].startswith("HTTP/1.1 503") and "retry-after: 1" in answers[1].lower())
     ensure(served, "the held request: %s\n%s" % (short(answers[1]), tail))
@@ -788,7 +788,7 @@ def a_timeout_in_cleanup_never_hands_the_request_state_to_a_held_client(context)
     # Pam\Http\RequestTimedOut thrown when that call returns skips the rest of
     # the finally, and no bailout follows. Another client's request that the
     # worker holds must not run on what is left: it gets 503 with Retry-After,
-    # and the worker drains (SEG on push-in/pam-team#338, ADR 0019).
+    # and the worker drains (ADR 0019).
     answers, gone, tail = stuck_worker_with_held_connection(context, "/owner-slow-cleanup", "/owner?query=held")
     ensure(answers[0].startswith("HTTP/1.1 504"), "GET /owner-slow-cleanup: %s\n%s" % (short(answers[0]), tail))
     held = answers[1]
@@ -979,7 +979,7 @@ def recycles_workers_make_before_break_without_dropping_requests(context):
 
 @test
 def ready_stays_healthy_while_max_requests_recycles_workers(context):
-    # pam-team#299: the master retired the old worker as soon as its
+    # The master retired the old worker as soon as its
     # replacement reported ready on the channel, ~10 ms before the replacement
     # published its Ready record. A snapshot taken in between listed neither,
     # and /ready answered 503 until the next 100 ms publish. Make-before-break
@@ -2446,7 +2446,7 @@ def a_watchdog_timeout_record_stays_whole_while_workers_log(context):
     # The watchdog wrote php_request_timeout with fprintf too, in 128-byte
     # pieces on the unbuffered stderr: when a worker got stuck, the lines of
     # the workers still logging landed inside its record, and a log collector
-    # lost the timeout event (push-in/pam-team#505). The C runtime writes each
+    # lost the timeout event. The C runtime writes each
     # of its records with one write now. 12 workers, a 1 s deadline: 12
     # requests spin past it, twice, while 24 clients keep the others logging;
     # every timeout record must parse.
@@ -2507,7 +2507,7 @@ def workers_logging_at_once_keep_every_record_whole(context):
     # The workers of `pam start` share stderr. The embed SAPI wrote a log line
     # with fprintf, which goes out in 128-byte pieces on an unbuffered stream:
     # records written at the same time interleaved, and a log collector lost
-    # them (push-in/pam-team#233). Each record is one write now. Four workers
+    # them. Each record is one write now. Four workers
     # log 200 records of about 1 KB each, all at once.
     cluster = ClusterProcess(context, 1000, 4, script=fixture("plain-log.php"),
                              environment={"PAM_TEST_MAX_CONNECTIONS": "64"})
@@ -2556,7 +2556,7 @@ def an_exception_message_that_is_not_utf8_still_reaches_the_log(context):
     # An exception message that copies the request with bytes that are not
     # UTF-8 made the runtime's log throw JsonException: the log showed only
     # "HTTP dispatch protocol failure", without the exception, and the 500
-    # page with exposeErrors failed the same way (push-in/pam-team#230).
+    # page with exposeErrors failed the same way.
     cluster = ClusterProcess(context, 1000, 1, script=fixture("plain-log.php"))
     try:
         ok, response = cluster.request_path("/invalid-utf8")
@@ -2658,7 +2658,7 @@ def the_master_holds_the_task_pool_address_from_its_reservation_to_every_restart
     # let the task worker bind it after the boot: in between (the boot of the
     # application), and while a crashed task worker waited for its restart,
     # another local user could bind the port and get the task token with
-    # every task (push-in/pam-team#239).
+    # every task.
     cluster = PrivateAddressCluster(
         context, ["--workers", "1", "--task-workers", "1", "--restart-backoff", "2000"], "private-tasks")
     snapshot = cluster.wait_ready(2)

@@ -1,5 +1,5 @@
 # register_shutdown_function() in a request runs when that request ends
-# (ADR 0050, push-in/pam-team#1242), not when the worker does. The bootstrap's
+# (ADR 0050), not when the worker does. The bootstrap's
 # runs when the worker ends (check.sh).
 GET /state
 status 200

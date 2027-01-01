@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /*
  * Pam\WS\RedisStreamsAdapter without phpredis, with a publish suspended in a
- * Fiber while the adapter is drained outside any Fiber (board #991): the
+ * Fiber while the adapter is drained outside any Fiber: the
  * engine drains in dispatchWs, an HTTP request publishes from its Fiber. The
  * Redis server is a mock in tests/contracts/cli.py that answers XADD late.
  *

@@ -100,7 +100,7 @@ final class InstallingExceptionHandler
 stream_wrapper_register('xmlagent', XmlAgentSource::class);
 
 // Process state a request changes ends with it, back to what the bootstrap
-// left (push-in/pam-team#1241). What the bootstrap set stays: a Dotenv
+// left. What the bootstrap set stays: a Dotenv
 // PutenvAdapter's variables, a framework's error handler.
 putenv('WORKER_BOOT_ENV=boot');
 $_ENV['WORKER_BOOT_ENV'] = 'boot';

@@ -1,4 +1,4 @@
-""".github/audit/composer-audit-gate.py and the workflows that run it (board #910).
+""".github/audit/composer-audit-gate.py and the workflows that run it.
 
 An advisory in a CI-only fixture is a warning in a pull request that leaves
 the fixture and the audit alone; everything else keeps failing.

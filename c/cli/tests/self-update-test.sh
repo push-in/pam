@@ -178,7 +178,7 @@ expect "a build without a pinned identity refuses" 70 \
 run "${identity}" "v${current}"
 expect "the running release is already installed" 0 "PAM v${current} is already installed."
 
-# --- discovery without the API (push-in/pam-team#470) -------------------------
+# --- discovery without the API -----------------------------------------------
 # An exhausted GitHub API rate limit (403 with x-ratelimit-remaining: 0) or a
 # failing API falls back to the releases/latest redirect.
 available="PAM ${version} is available and cryptographically authorized; installed version is v${current}."
@@ -266,7 +266,7 @@ run "${identity}" "${version}"
 expect "an archive that differs from the signed manifest is refused" 70 \
     "release checksum does not match the signed update authorization"
 
-# --- installations under a prefix (#790) ------------------------------------
+# --- installations under a prefix --------------------------------------------
 # A release installed by install.sh with PAM_INSTALL_DIR and PAM_BIN_DIR,
 # updated later from a shell that no longer exports them: the update goes to
 # the running release's directories and moves the link on PATH.

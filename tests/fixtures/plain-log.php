@@ -2,8 +2,7 @@
 
 declare(strict_types=1);
 
-// A handler without a framework that logs through the runtime
-// (push-in/pam-team#233, #230), and a route that only the watchdog stops
+// A handler without a framework that logs through the runtime, and a route that only the watchdog stops
 // (#505: its record while other workers log).
 
 use Pam\Http\Request;

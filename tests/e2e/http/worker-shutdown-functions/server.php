@@ -6,7 +6,7 @@ use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Http\Server;
 
-// register_shutdown_function() in the worker (ADR 0050, push-in/pam-team#1242):
+// register_shutdown_function() in the worker (ADR 0050):
 // a function the bootstrap registered runs when the worker ends, as before; one
 // a request registered runs when that request ends, and leaves the list.
 $port = (int) (getenv('PAM_PORT') ?: 3000);

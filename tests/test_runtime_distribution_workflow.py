@@ -221,7 +221,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertIn(".github/scripts/install-c-build-deps.sh", release)
         toolchain = (ROOT / ".github/scripts/install-c-build-deps.sh").read_text(encoding="utf-8")
         # timezonedb comes from its source repository at a release tag's
-        # commit (card #611); scripts/check-timezonedb-release.py checks the pin.
+        # commit; scripts/check-timezonedb-release.py checks the pin.
         self.assertIn("timezonedb_version=2026.6\n", toolchain)
         self.assertIn("timezonedb_commit=708cb99391c9d16990f83c1d12af9a1b5f5b7002\n", toolchain)
         self.assertIn(
@@ -238,7 +238,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertNotIn("TIMEZONEDB_VERSION", static_php)
 
     def test_linux_gd_is_built_from_pinned_sources_without_heif(self) -> None:
-        # Card #385: jammy's libheif and AVIF codecs get fixes only through
+        # Jammy's libheif and AVIF codecs get fixes only through
         # Ubuntu Pro. One script builds libgd for the static engine and for
         # the shared aarch64 bundle, which must not ship the system's chain.
         gd = (ROOT / "c/tools/build-gd.sh").read_text(encoding="utf-8")
@@ -255,7 +255,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
             '    "${repository_root}/scripts/build-php-bundle.sh"',
             release,
         )
-        # Card #348: the shared bundle's PCRE2 is the static engine's pinned
+        # The shared bundle's PCRE2 is the static engine's pinned
         # source, not packages.sury.org's, which can lag a security release.
         self.assertIn('"${c_root}/tools/build-pcre2.sh" shared "${pcre2_prefix}"', release)
         self.assertLess(
@@ -277,7 +277,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
             build_c,
         )
         self.assertNotIn('\n            "${repository_root}/scripts/build-php-bundle.sh"', build_c)
-        # Card #566: only the shared variant ships the bundle's notices; every
+        # Only the shared variant ships the bundle's notices; every
         # release archive must have its own (the static SDK's on x86_64).
         shared = release.index('if test "${variant}" = shared; then')
         self.assertLess(shared, release.index("    bundle_notices=required\n"))
@@ -298,7 +298,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertIn('"${bundle_root}"/lib/libheif.so.*', bundle)
 
     def test_android_runtime_links_the_pinned_pcre2(self) -> None:
-        # Card #862: php-src's pcre2lib lags PCRE2's security releases (PHP
+        # php-src's pcre2lib lags PCRE2's security releases (PHP
         # 8.5.14 bundles 10.44), so the Android runtime builds the pin of
         # c/tools/build-static-php.sh and configures PHP against it.
         android = (ROOT / "runtime-builder/android/build.sh").read_text(encoding="utf-8")
@@ -331,7 +331,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertIn("the static PCRE2 must not compile in the JIT", pcre2)
 
     def test_apple_runtimes_link_the_pinned_pcre2(self) -> None:
-        # Card #862: the iOS and tvOS slices and the macOS engine build the
+        # The iOS and tvOS slices and the macOS engine build the
         # same pinned static PCRE2 as the Android runtime, never php-src's
         # pcre2lib, and the runtime revision says the binaries changed.
         ios = (ROOT / "runtime-builder/ios/build.sh").read_text(encoding="utf-8")
@@ -374,7 +374,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
             self.assertTrue(runtime_id.endswith(f"-r{release['runtimeRevision']}"), runtime_id)
 
     def test_linux_archives_hold_no_gpl_code(self) -> None:
-        # Card #566: PAM is Apache-2.0. libgd without libimagequant and TIFF
+        # PAM is Apache-2.0. libgd without libimagequant and TIFF
         # (jbigkit), on both Linux targets; the notices gate refuses GPL and
         # unlisted static LGPL, and lists the GPL code of earlier releases.
         gd = (ROOT / "c/tools/build-gd.sh").read_text(encoding="utf-8")
@@ -386,7 +386,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         for gone in ("libimagequant", "libjbig", "libtiff", "libgomp"):
             self.assertNotIn(gone, static_php)
         self.assertIn('--static-lgpl "$here/third-party-static-lgpl.tsv"', static_php)
-        # Card #571: the only LGPL code linked into the engine is PHP's own
+        # The only LGPL code linked into the engine is PHP's own
         # (libbcmath, libmbfl); curl and OpenLDAP no longer bring any.
         static_lgpl = [line.split("\t", 1)[0]
                        for line in (ROOT / "c/tools/third-party-static-lgpl.tsv").read_text(encoding="utf-8").splitlines()
@@ -462,7 +462,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         )
 
     def test_only_the_attest_jobs_get_oidc_and_they_attest_only_checked_files(self) -> None:
-        # #217, #1361: with id-token: write, every step of a job can request a
+        # With id-token: write, every step of a job can request a
         # provenance attestation of this repository for any file. The NDK,
         # the SDK tools and the PHP sources run in android-runtime, so only
         # attest and attest-assets get OIDC: they check nothing out, download
@@ -567,7 +567,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertIn("sha256sum --check --strict -- ", rehearsal)
 
     def test_packaged_native_sdk_carries_no_vcs_metadata_or_build_output(self) -> None:
-        # Card #736: the macOS archive shipped share/pam/native/.git (25 MB of
+        # The macOS archive shipped share/pam/native/.git (25 MB of
         # every v2.2.38 macOS tarball); the Linux one left it out. Both copies
         # exclude it and fail closed through scripts/check-native-tree.sh.
         linux = (ROOT / "scripts/package-runtime.sh").read_text(encoding="utf-8")

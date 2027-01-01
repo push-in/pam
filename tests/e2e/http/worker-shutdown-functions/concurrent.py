@@ -1,5 +1,5 @@
 """register_shutdown_function() of requests that run at the same time, and
-the worker's memory over many requests (ADR 0050, push-in/pam-team#1242)."""
+the worker's memory over many requests (ADR 0050)."""
 
 import json
 import sys

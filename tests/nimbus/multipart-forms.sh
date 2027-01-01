@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Multipart forms on PAM's real server, with Nimbus from this checkout
-# (push-in/pam-team#535). The server streams a multipart/form-data body to
+# Multipart forms on PAM's real server, with Nimbus from this checkout. The server streams a multipart/form-data body to
 # disk and hands the request no raw body, which Nimbus' test client never
 # reproduces, so this runs a `pam init --template web` project for real:
 #
-#   PAM_BIN=~/pam-team/tools/pam/bin/pam tests/nimbus/multipart-forms.sh
+#   PAM_BIN=/path/to/pam tests/nimbus/multipart-forms.sh
 #   NIMBUS=packagist tests/nimbus/multipart-forms.sh   # the released Nimbus
 #
 # Checks, with a file uploaded next to the fields:

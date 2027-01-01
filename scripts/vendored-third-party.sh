@@ -8,7 +8,7 @@
 # safe.directory names it. Git reads that setting only from the system or
 # global configuration (jammy's 2.34 ignores -c), so a private global file
 # names this checkout alone. Any git failure stops the build: the notices
-# would otherwise silently lack the vendored code (card #566).
+# would otherwise silently lack the vendored code.
 set -eu
 
 repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)

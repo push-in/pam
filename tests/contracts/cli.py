@@ -170,7 +170,7 @@ def runtime_clients_keep_credentials_out_of_exception_traces(context):
     # error reporters and debug pages read getTrace()'s arguments. A failed
     # Pam\Http\Client call must not put the URL (token in the path or the
     # query), the headers or the body there, nor the Redis, NATS and PDO pool
-    # constructors their passwords and tokens. #848: an exception a handler
+    # constructors their passwords and tokens. An exception a handler
     # creates must not carry the headers, cookies, query and body of the
     # request (embedder and native dispatch) or a WebSocket payload in
     # the runtime frames that dispatched it.
@@ -252,7 +252,7 @@ def accepts_php_cli_ini_options_for_composer_tool_workers(context):
 
 @test
 def accepts_php_cli_long_ini_options(context):
-    # Symfony Flex runs its auto-scripts (cache:clear) with --php-ini=<php_ini_loaded_file()> (#1135).
+    # Symfony Flex runs its auto-scripts (cache:clear) with --php-ini=<php_ini_loaded_file()>.
     ini = _temp_dir(context, "long-options.ini")
     _write(ini, "precision=7\n")
     probe = "echo ini_get('precision'), '|', ini_get('memory_limit');"
@@ -338,7 +338,7 @@ def main_script_is_the_first_included_file_after_composer_preload(context):
     ensure(code == 0, text(stderr))
     eq(text(stdout).strip(), '["main.php","autoload.php","loaded.php"]', "pam main.php")
 
-    # A runner inside vendor/ bootstraps itself, as under php-cli: no preload (#1019).
+    # A runner inside vendor/ bootstraps itself, as under php-cli: no preload.
     code, stdout, stderr = run_pam(["test", ".", "--phpunit"], cwd=project, timeout=120)
     ensure(code == 0, "pam test . --phpunit exited %d: %s" % (code, text(stderr)))
     eq(text(stdout).strip(), '["phpunit"]', "pam test . --phpunit")
@@ -438,7 +438,7 @@ def _preloads(root, script="scratch/test.php", env=None, refused=None):
 def composer_preload_skips_an_autoload_another_user_could_have_written(context):
     """`pam <script>` preloads the nearest vendor/autoload.php above the
     script. It must not run one from a directory other users can write
-    (/tmp, /dev/shm, a shared checkout), as `php <script>` would not (#1132)."""
+    (/tmp, /dev/shm, a shared checkout), as `php <script>` would not."""
     def chmod(*entries):
         def apply(root):
             for entry, mode in entries:
@@ -492,9 +492,9 @@ def composer_preload_skips_an_autoload_another_user_could_have_written(context):
 @test
 def tool_and_symfony_runtime_probes_keep_the_preload_ownership_check(context):
     """run_script asks three things of the autoload above a script: whether
-    the script is a tool (in the vendor-dir, or a phar: #1019), whether it is
-    a symfony/runtime front controller (#1117), and whether the autoload is
-    safe to preload (#1132). A tool skips the preload in a symfony/runtime
+    the script is a tool (in the vendor-dir, or a phar), whether it is
+    a symfony/runtime front controller, and whether the autoload is
+    safe to preload. A tool skips the preload in a symfony/runtime
     project too, and a refused autoload is reported once, whatever the script."""
     def symfony_tree(mode):
         root = _planted_autoload_tree(context, "tool-symfony-runtime")
@@ -583,7 +583,7 @@ int stat(const char *path, struct stat *info)
 @test
 def composer_preload_lookup_looks_into_a_directory_as_stat_does(context):
     """The upward lookup opens each directory only to stat it and look into
-    it (#1218): a directory we may search but not list still passes, a
+    it: a directory we may search but not list still passes, a
     composer.json that is not a regular file is still skipped without being
     opened, and one that is a symlink to our own file is still read."""
     root = _planted_autoload_tree(context, "lookup-search-only")
@@ -607,7 +607,7 @@ def composer_preload_lookup_looks_into_a_directory_as_stat_does(context):
 @test
 def composer_preload_skips_an_autoload_owned_by_another_user(context):
     """Owners and groups other than ours, faked with an LD_PRELOAD stat() and
-    fstat() shim: changing them for real needs root (#1132)."""
+    fstat() shim: changing them for real needs root."""
     if not sys.platform.startswith("linux"):
         raise Skip("the stat() shim reads /proc and is Linux-only")
     compiler = shutil.which("cc")
@@ -637,7 +637,7 @@ def composer_preload_skips_an_autoload_owned_by_another_user(context):
         eq(_preloads(root, env={"LD_PRELOAD": shim, variable: path}, refused=refused), refused is None, name)
         os.chmod(os.path.join(root, entry), 0o755 if not entry else 0o644)
 
-    # root on a volume of the host user (docker run -v $PWD:/app -e PAM_TRUSTED_DIRS=/app, #1157)
+    # root on a volume of the host user (docker run -v $PWD:/app -e PAM_TRUSTED_DIRS=/app)
     foreign = {"LD_PRELOAD": shim, "PAM_TEST_FOREIGN_UID": root}
     eq(_preloads(root, env=foreign, refused=("", "", owner)), False, "directory of another user, not listed")
     eq(_preloads(root, env={**foreign, "PAM_TRUSTED_DIRS": root}), True,
@@ -695,8 +695,7 @@ def project_lookup_skips_a_project_another_user_could_have_written(context):
     /, and a project's registered commands replace built-ins such as doctor,
     test and lint. A pam.json or vendor/composer/installed.json another user
     planted above the working directory (/tmp) must not run as us: the
-    lookup stops at a directory others can write, like the Composer preload
-    (#1132, #1147)."""
+    lookup stops at a directory others can write, like the Composer preload."""
     others = "is writable by other users"
     for vector, marker in (("manifest", "pam.json"), ("package", "composer.json")):
         for name, mode in (("0755", 0o755), ("group-writable, our own group (umask 002)", 0o775)):
@@ -746,7 +745,7 @@ def project_lookup_skips_a_project_another_user_could_have_written(context):
 
 def _trusted_dirs_cases(directory, cwd):
     """(name, PAM_TRUSTED_DIRS, whether it vouches for `directory`), for a
-    command run in `cwd`, below `directory` (#1157, ADR 0048)."""
+    command run in `cwd`, below `directory` (ADR 0048)."""
     link = temporary_path("trusted-dirs-link")
     os.symlink(directory, link)
     # an existing directory whose path is a prefix of `directory` (/tmp/app
@@ -774,8 +773,8 @@ def _trusted_dirs_cases(directory, cwd):
 def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_project_the_lookup_refuses(context):
     """Root on a volume of the host user (docker run -v $PWD:/app) or a
     service user running another user's checkout needs the project found:
-    PAM_TRUSTED_DIRS, from the environment only, lists directories the trust
-    rule of #1147 then accepts, like git's safe.directory (#1157, ADR 0048).
+    PAM_TRUSTED_DIRS, from the environment only, lists directories the
+    ownership rule of the lookup then accepts, like git's safe.directory (ADR 0048).
     The same variable in the project's .env or pam.json changes nothing."""
     others = "is writable by other users"
     for vector, marker in (("manifest", "pam.json"), ("package", "composer.json")):
@@ -818,7 +817,7 @@ def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_project_the_lookup_refuse
 def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_composer_preload(context):
     """`pam <script>` preloads the Composer autoload of a directory the rule
     of #1132 refuses when PAM_TRUSTED_DIRS lists it, and only when the
-    environment does (#1157, ADR 0048)."""
+    environment does (ADR 0048)."""
     others = "is writable by other users"
     root = _planted_autoload_tree(context, "trusted-dirs-preload")
     os.chmod(root, 0o777)
@@ -850,7 +849,7 @@ def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_composer_preload(context)
 def composer_lookup_of_doctor_skips_an_autoload_another_user_could_have_written(context):
     """`pam doctor <dir>` loads the nearest Composer autoload above <dir> for
     its diagnostics; one planted in an other-writable directory must not run
-    (#1147, the PHP side of #1132)."""
+    (the PHP side of the preload ownership check)."""
     for mode, expected in ((0o755, True), (0o1777, False)):
         root = _planted_autoload_tree(context, "planted-doctor-autoload")
         os.chmod(root, mode)
@@ -1161,7 +1160,7 @@ def executes_inline_php_with_ini_entries(context):
     eq(text(stdout), "embed|6|pam", "stdout")
 
 
-# (code, stdout, stderr fragment, status) of php-cli -r (#842): uncaught
+# (code, stdout, stderr fragment, status) of php-cli -r: uncaught
 # throwables and parse errors go through the error handler and exit 255.
 _EVAL_FAILURES = [
     ('throw new Exception("boom");', "",
@@ -1184,7 +1183,7 @@ _EVAL_FAILURES = [
 
 @test
 def inline_code_reports_uncaught_errors_like_php_cli(context):
-    """`pam -r` printed nothing and exited 0 on an uncaught exception, 70 on a parse error (#842)."""
+    """`pam -r` printed nothing and exited 0 on an uncaught exception, 70 on a parse error."""
     php = shutil.which("php")
     for code_text, expected_stdout, fragment, expected_status in _EVAL_FAILURES:
         # E_DEPRECATED off: PHP 8.4+ deprecates E_USER_ERROR in trigger_error().
@@ -1224,7 +1223,7 @@ def _status_after_stdout_closes(command, timeout=60):
 
 @test
 def a_failed_stdout_write_exits_255_like_php_cli(context):
-    """A closed stdout aborted the script with 0 (file) or 70 (-r) instead of php-cli's 255 (#842)."""
+    """A closed stdout aborted the script with 0 (file) or 70 (-r) instead of php-cli's 255."""
     directory = _temp_dir(context, "stdout-closed")
     os.makedirs(directory)
     loop = "while (true) { echo str_repeat('x', 65536); }"
@@ -1465,7 +1464,7 @@ def initializes_and_discovers_a_contextual_native_project(context):
     ensure("platforms" not in native, "pam-native.json has platforms")
     # Where pushinbr/pam-native ships the schema (its composer.json
     # extra.pam-native.manifest-schema): editors resolve $schema from the
-    # project root, and resources/ at the package root never existed (#651).
+    # project root, and resources/ at the package root never existed.
     eq(native.get("$schema"), "vendor/pushinbr/pam-native/packages/native/resources/pam-native.schema.json",
        "pam-native.json $schema")
 
@@ -1940,7 +1939,7 @@ def handles_bounded_adapter_queues_and_fragmented_nats_frames(context):
 
 @test
 def nats_adapter_closes_its_boot_connection_and_subscribes_again_in_each_forked_worker(context):
-    # Board #1011: the connection NatsAdapter opened at boot stayed open, which
+    # The connection NatsAdapter opened at boot stayed open, which
     # turned off the post-boot zygote (or, with PAM_PREFORK_BOOT=app, left one
     # socket to every worker). The boot connection now closes in the zygote's
     # Pam\Fork::prepare() and each worker subscribes in Pam\Fork::forked(),
@@ -2027,7 +2026,7 @@ def nats_adapter_closes_its_boot_connection_and_subscribes_again_in_each_forked_
 
 @test
 def redis_streams_adapter_uses_phpredis_when_loaded(context):
-    # Board #991: with phpredis the adapter keeps using \Redis (a stand-in
+    # With phpredis the adapter keeps using \Redis (a stand-in
     # here, since no PAM build has the extension); without it, the runtime's
     # RESP client (tests/e2e/http/ws-redis-streams).
     code, stdout, stderr = run_pam([fixture("redis-streams-adapter.php")])
@@ -2055,7 +2054,7 @@ def redis_streams_adapter_uses_phpredis_when_loaded(context):
 
 @test
 def redis_streams_adapter_keeps_fiber_and_sync_callers_on_their_own_connections(context):
-    # Board #991: the engine drains the adapter outside any Fiber while an HTTP
+    # The engine drains the adapter outside any Fiber while an HTTP
     # request publishes from its Fiber. On one shared connection the drain read
     # the XADD reply (no events) and the publish the XREAD reply ("Redis
     # rejected the WebSocket event"). The mock answers XADD only after the
@@ -2146,7 +2145,7 @@ def redis_streams_adapter_keeps_fiber_and_sync_callers_on_their_own_connections(
 
 @test
 def redis_streams_adapter_keeps_a_warm_drain_connection_away_from_fiber_publishes(context):
-    # Board #991: the engine drains the adapter outside any Fiber while an HTTP
+    # The engine drains the adapter outside any Fiber while an HTTP
     # request publishes from its Fiber. On one shared connection the drain read
     # the XADD reply (no events) and the publish the XREAD reply ("Redis
     # rejected the WebSocket event"). The mock answers XADD only after the
@@ -2286,7 +2285,7 @@ def exposes_inspect_routes_exec_help_and_version_commands(context):
     ensure(len(text(stdout).splitlines()) == 1, "--version printed more than the version: %r" % text(stdout))
 
     # --verbose adds the license and where the install keeps the third-party
-    # notices (card #533); a build layout may not have them yet.
+    # notices; a build layout may not have them yet.
     code, stdout, stderr = run_pam(["--version", "--verbose"])
     _ok(code, stdout, stderr, "--version --verbose")
     lines = text(stdout).splitlines()
@@ -2761,7 +2760,7 @@ def initializes_mobile_with_tree_default_and_pam_components_enabled(context):
 
 
 def _ensure_native_screen_test(directory):
-    # The generated test renders the first screen (board #800); a manifest
+    # The generated test renders the first screen; a manifest
     # check alone passed with a broken tag, handler or p-model.
     screen_test = _read(os.path.join(directory, "tests/HelloTest.php"))
     for needle in ("App::components(dirname(__DIR__).'/src', dirname(__DIR__).'/.pam-native/components');",
@@ -2796,7 +2795,7 @@ def initializes_mobile_with_the_official_ui_and_single_file_components(context):
 @test
 def starter_is_refused_outside_the_official_ui(context):
     # Only native-ui (also inside a product) builds a starter screen; elsewhere
-    # --starter used to be dropped without a word (#659).
+    # --starter used to be dropped without a word.
     for template in ("native", "api", "web", "raw", "desktop"):
         directory = _temp_dir(context, "init-starter-" + template)
         code, stdout, stderr = run_pam(["init", directory, "--template", template, "--starter", "chat",
@@ -3192,7 +3191,7 @@ def _seconds_to_stdout_eof(arguments):
 
 @test
 def closing_stdout_ends_the_pipe_like_php_cli(context):
-    # Board #418: STDOUT was a dup() of fd 1 (php://stdout outside the CLI SAPI),
+    # STDOUT was a dup() of fd 1 (php://stdout outside the CLI SAPI),
     # so fclose(STDOUT) left fd 1 open and the reader saw EOF only at exit.
     script = temporary_path("stdio-close.php")
     context.defer(lambda: remove(script))

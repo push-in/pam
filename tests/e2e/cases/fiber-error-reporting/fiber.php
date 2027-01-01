@@ -1,6 +1,6 @@
 <?php
 // PHP 8.6 starts a Fiber with error_reporting's INI value, 0 when no php.ini
-// sets it (8.5 fell back to E_ALL): PAM sets E_ALL as the default (board #54).
+// sets it (8.5 fell back to E_ALL): PAM sets E_ALL as the default.
 echo error_reporting() === E_ALL ? "main E_ALL" : "main " . error_reporting(), "\n";
 $fiber = new Fiber(static function (): void {
     echo error_reporting() === E_ALL ? "fiber E_ALL" : "fiber " . error_reporting(), "\n";

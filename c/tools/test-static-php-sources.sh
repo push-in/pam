@@ -78,8 +78,7 @@ grep -q "pcre2-$pcre2_version.tar.bz2 does not match its pinned SHA-256 $(sed -n
 # fetch() and apply_series(), from c/tools/sources.sh, with a curl that serves
 # files from a directory, logs its retry flag per URL, and answers 404 (exit
 # 22) for any URL on the host "down". The host "flaky" refuses the connection
-# (exit 7) unless curl may retry it: `--retry 3` alone gave up at once
-# (push-in/pam-team#1063). A 404 before a fallback must not get
+# (exit 7) unless curl may retry it: `--retry 3` alone gave up at once. A 404 before a fallback must not get
 # --retry-all-errors, which waits out the whole retry window on it.
 # shellcheck source=c/tools/sources.sh
 . "$here/sources.sh"

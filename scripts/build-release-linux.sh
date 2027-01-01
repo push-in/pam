@@ -46,7 +46,7 @@ output_directory=$(CDPATH= cd -- "${output_directory}" && pwd)
 log() { printf '\n== %s\n' "$*"; }
 
 # The shared variant ships packages.sury.org's libphp, at whatever version apt
-# has today; sury can lag a PHP security release (card #872). Fail before an
+# has today; sury can lag a PHP security release. Fail before an
 # hour of building when php-config is already behind the pinned PHP, and
 # check the built engine again below.
 php_floor=("${repository_root}/scripts/check-php-floor.sh")
@@ -63,13 +63,13 @@ fi
 # The shared variant ships the bundle's libraries as they are: its libgd is
 # built from pinned sources without HEIF (c/tools/build-gd.sh), like the
 # static engine's, instead of the distribution's libgd, libheif and AVIF
-# codecs, whose fixes for jammy are ESM-only (card #385).
+# codecs, whose fixes for jammy are ESM-only.
 # Its THIRD-PARTY-NOTICES is the archive's, so it must pass the license gate.
 # The static and PGO variants ship the static SDK's notices instead (c/Makefile
 # links them): their bundle is only the SDK's input, with the distribution's
 # libgd, and no notices for it is no error.
 # Its PCRE2 is the static engine's pinned one too (c/tools/build-pcre2.sh):
-# packages.sury.org's can lag a security release (card #348).
+# packages.sury.org's can lag a security release.
 gd_prefix=
 pcre2_prefix=
 bundle_notices=optional

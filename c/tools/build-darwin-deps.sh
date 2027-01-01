@@ -47,7 +47,7 @@ BROTLI_SHA256=e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff
 work=$(mktemp -d "${TMPDIR:-/tmp}/pam-darwin-deps.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# Downloads retry as fetch() in c/tools/sources.sh (push-in/pam-team#1063):
+# Downloads retry as fetch() in c/tools/sources.sh:
 # the URL before a fallback retries refused connections, DNS failures, timeouts
 # and 408/429/5xx only (a 404 from Ubuntu's pool goes to launchpad at once), the
 # last URL every error. PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window.
