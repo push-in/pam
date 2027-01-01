@@ -18,7 +18,7 @@ use Nimbus\Tests\Fixtures\Arcano\Post;
 use Nimbus\Tests\Testing\ArcanoTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
 
-/** QA edge cases around belongsTo scoping (card #686). */
+/** QA edge cases around belongsTo scoping. */
 #[CoversClass(AdminController::class)]
 final class AdminRelationScopeQaTest extends ArcanoTestCase
 {

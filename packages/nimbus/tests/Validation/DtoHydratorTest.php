@@ -13,7 +13,7 @@ use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
-/** push-in/pam-team#618: dto() used to drop validated fields without an error. */
+/** FormRequest::dto() used to drop validated fields without an error. */
 #[CoversClass(DtoHydrator::class)]
 #[CoversClass(FormRequest::class)]
 final class DtoHydratorTest extends TestCase
@@ -253,7 +253,7 @@ final class DtoReadonlyWithoutConstructor
     public readonly string $name;
 }
 
-/** pam-team#618 QA: an empty constructor that initialises a readonly property worked on 0.8.12. */
+/** Regression: an empty constructor that initialises a readonly property worked on 0.8.12. */
 final class DtoStamp
 {
     public readonly string $source;

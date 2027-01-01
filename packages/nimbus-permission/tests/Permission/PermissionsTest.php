@@ -184,8 +184,7 @@ final class PermissionsTest extends TestCase
 
     /**
      * A token counts only the roles its scope names (`role:<name>`, `role:*` or `*`): a token
-     * issued for `orders:read` does not open `role:` routes because its owner is an admin
-     * (push-in/pam-team#430). Sessions and other principals keep every role.
+     * issued for `orders:read` does not open `role:` routes because its owner is an admin. Sessions and other principals keep every role.
      */
     public function testRoleMiddlewaresHonourTheTokenScope(): void
     {

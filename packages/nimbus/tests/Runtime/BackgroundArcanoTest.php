@@ -23,7 +23,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Jobs end like requests: ArcanoServiceProvider empties Arcano's identity map after every
- * job, so an entity loaded by one job is never handed to the next (push-in/pam-team#1097).
+ * job, so an entity loaded by one job is never handed to the next.
  */
 #[CoversClass(Background::class)]
 #[CoversClass(ArcanoServiceProvider::class)]
