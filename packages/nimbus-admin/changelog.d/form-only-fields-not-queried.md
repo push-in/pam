@@ -13,4 +13,6 @@
   or slug its option label shows, when the target's resource keeps that column off its list.
   Such a column matches only on the rows whose label shows it, in the database query, so rows
   that match only on a hidden value no longer fill the 500 options. A target resource that
-  overrides `title()` is searched on its list columns only.
+  overrides `title()` is searched on its list columns only, and the label search stops at a
+  name the label may show but the query cannot check: a virtual or hooked property, a property
+  that is not a column, or a name the entity answers through `__isset()`.

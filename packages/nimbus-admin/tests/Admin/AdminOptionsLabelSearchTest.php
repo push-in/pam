@@ -17,8 +17,10 @@ use Nimbus\Database\DatabaseConfig;
 use Nimbus\Session\MemorySessionStore;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestCase;
+use Nimbus\Tests\Admin\OptionsFx\Band;
 use Nimbus\Tests\Admin\OptionsFx\Club;
 use Nimbus\Tests\Admin\OptionsFx\Crew;
+use Nimbus\Tests\Admin\OptionsFx\Lodge;
 use Nimbus\Tests\Admin\OptionsFx\Player;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -67,6 +69,28 @@ final class AdminOptionsLabelSearchTest extends TestCase
         self::assertSame(['Crew Named'], $this->labels('crew', 'nam'));
     }
 
+    public function testAVirtualTitleStopsTheLabelSearchBeforeTheColumnsAfterIt(): void
+    {
+        $this->seedClubs([]);
+        $database = $this->arcano()->database();
+        $database->execute('INSERT INTO bands (first, email) VALUES (?, ?)', ['Ada', 'ada.vip-4821@example.test']);
+        $database->execute('INSERT INTO bands (first, email) VALUES (?, ?)', ['Bob', 'bob@example.test']);
+
+        // title() shows the virtual name, never the email off the list.
+        self::assertSame([], $this->labels('band', 'vip-48'));
+        self::assertSame([], $this->labels('band', 'example'));
+        self::assertSame(['Ada'], $this->labels('band', 'Ada'));
+    }
+
+    public function testAMagicTitleStopsTheLabelSearchBeforeTheColumnsAfterIt(): void
+    {
+        $this->seedClubs([]);
+        $this->arcano()->database()->execute('INSERT INTO lodges (email) VALUES (?)', ['secret-1@example.test']);
+
+        self::assertSame(['Lodge 1'], $this->labels('lodge', ''));
+        self::assertSame([], $this->labels('lodge', 'secret'));
+    }
+
     protected function createApplication(): App
     {
         $app = new App(discoverPackages: false);
@@ -81,6 +105,8 @@ final class AdminOptionsLabelSearchTest extends TestCase
         Admin::panel($app, '/admin', loginUrl: '/login')
             ->resource(new HiddenEmailClubAdmin())
             ->resource(new OwnTitleCrewAdmin())
+            ->resource(new VirtualNameBandAdmin())
+            ->resource(new IssetLodgeAdmin())
             ->resource(new PlayerAdmin());
         return $app;
     }
@@ -94,7 +120,9 @@ final class AdminOptionsLabelSearchTest extends TestCase
         $database = $this->arcano()->database();
         $database->execute('CREATE TABLE clubs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL)');
         $database->execute('CREATE TABLE crews (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL)');
-        $database->execute('CREATE TABLE players (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, club_id INTEGER NOT NULL, crew_id INTEGER NOT NULL)');
+        $database->execute('CREATE TABLE players (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, club_id INTEGER NOT NULL, crew_id INTEGER NOT NULL, band_id INTEGER NOT NULL, lodge_id INTEGER NOT NULL)');
+        $database->execute('CREATE TABLE bands (id INTEGER PRIMARY KEY AUTOINCREMENT, first TEXT NOT NULL, email TEXT NOT NULL)');
+        $database->execute('CREATE TABLE lodges (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL)');
         $database->begin();
         foreach (['clubs' => $clubs, 'crews' => $crews] as $table => $rows) {
             foreach ($rows as [$name, $email]) {
@@ -153,6 +181,36 @@ final class OwnTitleCrewAdmin extends AdminResource
     public function title(object $entity): string
     {
         return 'Crew ' . parent::title($entity);
+    }
+}
+
+/** Keeps the email off its list; the entity's name is virtual. */
+final class VirtualNameBandAdmin extends AdminResource
+{
+    public function __construct()
+    {
+        parent::__construct(Band::class);
+    }
+
+    public function fields(array $fields): array
+    {
+        $fields['email']->onList(false);
+        return $fields;
+    }
+}
+
+/** Keeps the email off its list; the entity's name comes from __isset()/__get(). */
+final class IssetLodgeAdmin extends AdminResource
+{
+    public function __construct()
+    {
+        parent::__construct(Lodge::class);
+    }
+
+    public function fields(array $fields): array
+    {
+        $fields['email']->onList(false);
+        return $fields;
     }
 }
 

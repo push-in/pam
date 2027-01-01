@@ -827,14 +827,22 @@ final class AdminController
         if ((new \ReflectionMethod($target, 'title'))->getDeclaringClass()->getName() !== AdminResource::class) {
             return [];
         }
+        $class = new \ReflectionClass($target->entity());
         $label = [];
         foreach (AdminResource::TITLES as $name) {
-            $field = $metadata->fields[$name] ?? null;
-            if ($field === null) {
+            $property = $class->hasProperty($name) ? $class->getProperty($name) : null;
+            if ($property === null || !$property->isPublic() || $property->isStatic()) {
+                if ($class->hasMethod('__isset')) {
+                    // title()'s isset() asks the entity, which may show any value: stop before it.
+                    break;
+                }
+                // title() cannot read it from outside the entity: it goes on to the next name.
                 continue;
             }
-            if (!in_array($field->type, self::TEXTUAL, true) || $field->type === 'password') {
-                // title() would show this value, which the text search cannot follow: stop before it.
+            $field = $metadata->fields[$name] ?? null;
+            if ($field === null || $property->hasHooks() || !in_array($field->type, self::TEXTUAL, true) || $field->type === 'password') {
+                // title() would show a value the column search cannot follow (not a column, a
+                // hooked or virtual property, not text): stop before it.
                 break;
             }
             $label[] = $name;

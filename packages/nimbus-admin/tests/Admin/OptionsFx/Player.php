@@ -22,4 +22,10 @@ class Player
 
     #[BelongsTo(target: Crew::class, innerKey: 'crew_id')]
     public ?Crew $crew = null;
+
+    #[BelongsTo(target: Band::class, innerKey: 'band_id')]
+    public ?Band $band = null;
+
+    #[BelongsTo(target: Lodge::class, innerKey: 'lodge_id')]
+    public ?Lodge $lodge = null;
 }
