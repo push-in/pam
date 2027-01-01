@@ -56,7 +56,8 @@ load1() { cut -d' ' -f1 /proc/loadavg; }
 tree() {
     local pid=$1 child
     echo "$pid"
-    for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null); do
+    # a process that exits between the glob and the read has no children
+    for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null || true); do
         tree "$child"
     done
 }
