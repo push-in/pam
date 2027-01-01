@@ -3254,3 +3254,80 @@ def _get_when_listening(port, target, proc):
         except OSError:
             time.sleep(0.05)
     return None
+
+
+# A stand-in for vendor/bin/phpstan: records its arguments and, like PHPStan,
+# stops when it has neither a config nor a path; a file named `broken.php`
+# among the paths is an error.
+_FAKE_PHPSTAN = r"""<?php
+$arguments = array_slice($argv, 1);
+file_put_contents(dirname(__DIR__, 2) . '/phpstan-arguments.json', json_encode($arguments));
+$paths = array_values(array_filter($arguments, static fn ($a) => $a !== 'analyse' && !str_starts_with($a, '-')));
+if ($paths === [] && !is_file('phpstan.neon') && !is_file('phpstan.neon.dist') && !is_file('phpstan.dist.neon')) {
+    fwrite(STDERR, "At least one path must be specified to analyse.\n");
+    exit(1);
+}
+foreach ($paths as $path) {
+    if (is_file($path . '/broken.php')) {
+        echo "Line 3: Function missing_function not found.\n";
+        exit(1);
+    }
+}
+echo "[OK] No errors\n";
+"""
+
+
+def _phpstan_project(context, name, files):
+    root = _temp_dir(context, name)
+    files = {"pam.json": json.dumps({"name": "x", "schema": 1, "type": 1, "version": "0.1.0"}),
+             "vendor/bin/phpstan": _FAKE_PHPSTAN, **files}
+    for entry, content in files.items():
+        path = os.path.join(root, entry)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write(content)
+    return root
+
+
+def _phpstan_lint(root):
+    code, stdout, stderr = run_pam(["lint"], cwd=root)
+    arguments = os.path.join(root, "phpstan-arguments.json")
+    with open(arguments) as handle:
+        return code, text(stdout), text(stderr), json.load(handle)
+
+
+@test
+def lint_gives_phpstan_the_template_paths_without_a_config(context):
+    """PHPStan without a config and without a path stops with "At least one
+    path must be specified to analyse", so a new app that installs it got a
+    red `pam lint`. Without phpstan.neon, `pam lint` passes the PAM template
+    paths that exist and says so; with a config, only the config decides."""
+    template = {"app/Http/Controller.php": "<?php\n", "bootstrap/app.php": "<?php\n", "routes.php": "<?php\n",
+                "tests/ExampleTest.php": "<?php\n"}
+    options = ["analyse", "--no-progress", "--memory-limit=1G"]
+
+    root = _phpstan_project(context, "lint-phpstan", template)
+    code, stdout, stderr, arguments = _phpstan_lint(root)
+    eq((code, arguments), (0, options + ["app", "bootstrap", "routes.php", "tests"]),
+       "no config, no database/: %s %s" % (stdout, stderr))
+    ensure("PHPStan has no phpstan.neon; analysing app, bootstrap, routes.php, tests." in stdout, stdout)
+
+    # an error PHPStan reports still fails the gate
+    with open(os.path.join(root, "app/broken.php"), "w") as handle:
+        handle.write("<?php\nmissing_function();\n")
+    code, stdout, _, _ = _phpstan_lint(root)
+    eq(code, 1, "error in app/: %s" % stdout)
+    ensure("missing_function" in stdout, stdout)
+
+    for config in ("phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"):
+        root = _phpstan_project(context, "lint-phpstan-config", {**template, config: "parameters:\n  paths: [app]\n"})
+        code, stdout, stderr, arguments = _phpstan_lint(root)
+        eq((code, arguments), (0, options), "%s: %s %s" % (config, stdout, stderr))
+        ensure("phpstan.neon;" not in stdout, "%s: %s" % (config, stdout))
+
+    # nothing of the template: PHPStan's own message, as before
+    root = _phpstan_project(context, "lint-phpstan-empty", {})
+    code, stdout, stderr, arguments = _phpstan_lint(root)
+    eq((code, arguments), (1, options), "no template path: %s %s" % (stdout, stderr))
+    ensure("At least one path must be specified" in stderr + stdout, stderr)
+    ensure("Fix: create phpstan.neon with the `paths` to analyse." in stderr, stderr)
