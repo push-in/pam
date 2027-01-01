@@ -203,7 +203,7 @@ final class PushChannelTest extends TestCase
 
     public function testQueuedPushesGetOneJobPerDeviceSoARetryDoesNotRepeatTheOthers(): void
     {
-        // Card #777: device b answers 503 once and device gone is unregistered. With one job
+        // Device b answers 503 once and device gone is unregistered. With one job
         // for all devices, the retry pushed a and c again and reported gone twice.
         $failOnce = ['dev-b' => 1];
         $responses = ['dev-gone' => new HttpResponse(404, [], '{"error":{"details":[{"errorCode":"UNREGISTERED"}]}}')];

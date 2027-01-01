@@ -15,7 +15,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Board #1110: a class or interface parameter that nothing can resolve takes its default (or
+ * A class or interface parameter that nothing can resolve takes its default (or
  * null when it accepts null) instead of failing, as `?Tenant $tenant = null` on a route with
  * `ResolveTenantMiddleware(required: false)`.
  */
