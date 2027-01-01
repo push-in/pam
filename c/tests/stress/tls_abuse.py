@@ -247,10 +247,12 @@ class _Received:
 
 def request_with_finished(args):
     """The client's Finished and two pipelined requests in one TCP write
-    (TLS 1.3). The server reads the requests together with the Finished
-    (read-ahead), so they are inside the SSL when its handshake ends: both
-    must be answered, also when a helper thread that ran the handshake hands
-    the connection to the worker (PAM_TLS_OFFLOAD=handshake)."""
+    (TLS 1.3): the requests are already there when the server's handshake
+    ends. Both must be answered, also when a helper thread that ran the
+    handshake hands the connection to the worker (PAM_TLS_OFFLOAD=handshake).
+    OpenSSL 3.5 reads the handshake record by record, so the requests are
+    still in the socket then and the worker reads them; records an SSL read
+    ahead move with it."""
     ctx = context(["http/1.1"])
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     for _ in range(50):
@@ -278,8 +280,10 @@ def request_with_finished(args):
                 break
             incoming.write(chunk)
             try:
-                while True:
-                    plain += tls.read(65536)
+                while not closed:
+                    data = tls.read(65536)
+                    closed = data == b""  # the server's close_notify
+                    plain += data
             except ssl.SSLWantReadError:
                 pass
             except ssl.SSLZeroReturnError:
