@@ -334,6 +334,13 @@ void pamc_cluster_heartbeat(void)
     }
 }
 
+void pamc_cluster_heartbeat_idle(void)
+{
+    if (worker_slot != NULL) {
+        atomic_store_explicit(&worker_slot->heartbeat_ms, 0, memory_order_relaxed);
+    }
+}
+
 /*
  * --max-requests: a cluster worker asks the master for a replacement and keeps
  * serving until the replacement is ready (the master then sends SIGTERM, which

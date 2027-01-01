@@ -250,6 +250,42 @@ def watchdog_replaces_a_worker_stuck_inside_php(context):
     raise AssertionError("watchdog did not replace the stuck worker (workers %r -> %r)" % (original, cluster.children()))
 
 
+def context_switches(pid):
+    """Voluntary and involuntary context switches of every thread of pid."""
+    total = 0
+    for thread in os.listdir("/proc/%d/task" % pid):
+        try:
+            with open("/proc/%d/task/%s/status" % (pid, thread)) as handle:
+                for line in handle:
+                    if line.startswith(("voluntary_ctxt_switches:", "nonvoluntary_ctxt_switches:")):
+                        total += int(line.split()[1])
+        except FileNotFoundError:
+            pass  # a thread that just exited
+    return total
+
+
+@test
+def an_idle_worker_sleeps_until_a_connection_or_a_signal(context):
+    if not sys.platform.startswith("linux"):
+        raise lib.Skip("macOS keeps the 50 ms tick for its accept balancing")
+    cluster = ClusterProcess(context, 1000, 1)
+    (worker,) = cluster.children()
+    ok, response = cluster.request()
+    ensure(ok, "GET /ping: %s" % short(response))
+    time.sleep(0.3)  # the connection closed: the next tick parks
+    before = context_switches(worker)
+    time.sleep(2)
+    woken = context_switches(worker) - before
+    # the tick woke it 40 times in 2 s; the request watchdog thread sleeps
+    # for the request timeout (30 s)
+    ensure(woken <= 2, "an idle worker woke up %d times in 2 s" % woken)
+    ok, response = cluster.request()
+    ensure(ok, "GET /ping after the idle period: %s" % short(response))
+    # SIGTERM to the parked worker: it drains and exits at once, not at its
+    # next tick
+    cluster.stop()
+
+
 ISOLATION_PROBE = """<?php
 declare(strict_types=1);
 \\Pam\\Http\\Server::create(static fn (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response)
