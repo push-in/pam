@@ -170,6 +170,7 @@ namespace Pam\Async {
         }
     }
 
+    /** @internal The values of one Fiber in {@see FiberContext}. */
     final class FiberContextBag
     {
         /** @param array<string, mixed> $values */
