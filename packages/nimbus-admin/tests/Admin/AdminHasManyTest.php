@@ -54,6 +54,17 @@ final class AdminHasManyTest extends ArcanoTestCase
         self::assertSame('Articles', $posts['label']);
     }
 
+    public function testABelongsToOffTheListStillFiltersTheChildrenOfItsHasMany(): void
+    {
+        $ids = $this->seedAuthors(3, 2);
+        $this->actingAs(new AdminUser('root'));
+
+        self::assertSame(['resource' => 'posts', 'field' => 'author'], self::field($this->resourceMeta('authors'), 'posts')['relation']);
+        self::assertTrue(self::field($this->resourceMeta('posts'), 'author')['filterable']);
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()->assertJsonPath('meta.total', 3);
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['grace'])->assertOk()->assertJsonPath('meta.total', 2);
+    }
+
     public function testThirtyChildrenMakeTwoPagesOfTheChildList(): void
     {
         $ids = $this->seedAuthors(30, 2);
@@ -164,6 +175,9 @@ final class AdminHasManyTest extends ArcanoTestCase
             ->define('viewAdmin', static fn (Principal $user): bool => true)
             ->policy(Post::class, InternCannotListPosts::class);
         $fixture = new AdminPanelFixture();
+        if ($this->name() === 'testABelongsToOffTheListStillFiltersTheChildrenOfItsHasMany') {
+            self::$configure = static fn (AdminPanelFixture $panel) => $panel->authors(AdminField::hasMany('posts', Post::class))->authorOffListOnPosts();
+        }
         (self::$configure ?? static fn (AdminPanelFixture $panel) => $panel->authors(AdminField::hasMany('posts', Post::class)->label('Articles')))($fixture);
         $fixture->register($this->panel = Admin::panel($app, '/admin', loginUrl: '/login'));
         return $app;
@@ -250,6 +264,8 @@ final class AdminPanelFixture
 
     private bool $hideAuthor = false;
 
+    private bool $authorOffList = false;
+
     public function authors(AdminField $children): self
     {
         $this->children = $children;
@@ -265,6 +281,12 @@ final class AdminPanelFixture
     public function hideAuthorOnPosts(): self
     {
         $this->hideAuthor = true;
+        return $this;
+    }
+
+    public function authorOffListOnPosts(): self
+    {
+        $this->authorOffList = true;
         return $this;
     }
 
@@ -291,10 +313,11 @@ final class AdminPanelFixture
             return;
         }
         $hide = $this->hideAuthor;
-        $panel->resource(new class ($hide) extends AdminResource {
+        $offList = $this->authorOffList;
+        $panel->resource(new class ($hide, $offList) extends AdminResource {
             protected string $entity = Post::class;
 
-            public function __construct(private readonly bool $hide)
+            public function __construct(private readonly bool $hide, private readonly bool $offList)
             {
                 parent::__construct();
             }
@@ -303,6 +326,9 @@ final class AdminPanelFixture
             {
                 if ($this->hide) {
                     $fields['author']->hidden();
+                }
+                if ($this->offList) {
+                    $fields['author']->onList(false);
                 }
                 return $fields;
             }
