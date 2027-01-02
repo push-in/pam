@@ -38,12 +38,16 @@ $app->provider(new ArcanoServiceProvider(
 ```
 
 Then publish the migration into the application's migration
-directory and run it, once, from a booted application (a setup script, or
-`pam exec bin/nimbus tinker`, which starts with `$app`):
+directory and run it, once, from a booted application: a setup script that boots the
+application before its first `get()` (the providers bind the database and `Permissions` at
+boot), or `pam exec bin/nimbus tinker`, which starts with a booted `$app`:
 
 ```php
 use Nimbus\Database\ArcanoMigrationManager;
 use Nimbus\Permission\PermissionTablesMigration;
+
+$app = require __DIR__ . '/bootstrap/app.php'; // a setup script at the root; tinker has $app
+$app->boot();
 
 $migrations = $app->container()->get(ArcanoMigrationManager::class);
 $migrations->publish('create_permission_tables', PermissionTablesMigration::class);
