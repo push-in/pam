@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # TLS abuse scenarios (tls_abuse.py), with TLS on the worker thread
-# (PAM_TLS_THREADS=0) and on helper threads (2), one server per scenario.
+# (PAM_TLS_THREADS=0), on helper threads (2) and with helpers that only run
+# the handshakes (2, PAM_TLS_OFFLOAD=handshake), one server per scenario.
 #   run-tls-abuse.sh [SCENARIO...]     default: all
 # STRESS_BIN picks the build (ASan by default).
 set -u
@@ -12,10 +13,12 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -su
     -keyout "$STRESS_TLS_DIR/key.pem" -out "$STRESS_TLS_DIR/cert.pem" >/dev/null 2>&1 || { echo "FAIL tls-abuse: openssl req"; exit 1; }
 scenarios=("$@")
 [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain-http garbage slow-handshake abort-handshake reset-mid-response slow-reader
-    upload pipeline resumption close-notify half-close idle-keepalive)
+    upload pipeline request-with-finished resumption close-notify half-close idle-keepalive)
 failed=0
-for threads in 0 2; do
-    export PAM_TLS_THREADS=$threads
+for mode in 0 2 2:handshake; do
+    threads=${mode%%:*}
+    export PAM_TLS_THREADS=$threads PAM_TLS_OFFLOAD=
+    [ "$mode" = "$threads" ] || export PAM_TLS_OFFLOAD=${mode#*:}
     for scenario in "${scenarios[@]}"; do
         unset STRESS_HEADER_TIMEOUT_MS STRESS_WORKERS
         extra=()
@@ -25,7 +28,7 @@ for threads in 0 2; do
             idle-keepalive) extra=(--connections 2000) ;;
         esac
         start_server || { failed=$((failed + 1)); continue; }
-        printf 'threads=%s ' "$threads"
+        printf 'threads=%s ' "$mode"
         nice -n 10 python3 -I "$STRESS_DIR/tls_abuse.py" "$scenario" --port "$SERVER_PORT" --pid "$SERVER_PID" "${extra[@]}" ||
             failed=$((failed + 1))
         alive=yes; server_alive || alive=no

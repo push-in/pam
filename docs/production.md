@@ -450,7 +450,8 @@ worker cai e vai esperar backoff antes de reiniciar, e no shutdown.
 - TLS roda na thread do worker, a não ser que o worker tenha 3 ou mais CPUs
   (CPUs disponíveis divididas pelos workers): aí 2 threads auxiliares fazem o
   handshake e a criptografia, e o worker recebe a conexão já em texto claro.
-  `PAM_TLS_THREADS=N` (0 a 16) fixa o número.
+  `PAM_TLS_THREADS=N` (0 a 16) fixa o número, e `PAM_TLS_OFFLOAD=handshake`
+  deixa com as threads só o handshake ([TLS](#tls-em-threads-auxiliares)).
 - Toda requisição roda numa Fiber. No Linux o Pam guarda até
   `PAM_FIBER_STACK_POOL_CAPACITY` (padrão 8) pilhas C de Fiber liberadas e as
   devolve à próxima Fiber do mesmo tamanho, já com guard page: sem `mmap`,
@@ -581,6 +582,27 @@ menos, o TLS fica na thread do worker). `PAM_TLS_THREADS=N` (0 a 16)
 fixa o número; `0` mantém o TLS na thread do worker. As chaves de session
 ticket são as mesmas em todos os workers, então a retomada de sessão funciona
 entre eles.
+
+### TLS em threads auxiliares
+
+A configuração mais rápida para TLS é um worker por CPU, que é o padrão do
+`pam start`: cada worker faz o próprio TLS, sem threads auxiliares, e gasta
+menos CPU por requisição que qualquer modo com threads. As threads auxiliares
+só entram quando há menos workers que CPUs (`pam server.php`, que tem 1 worker,
+ou `--workers` baixo), e aí há dois modos:
+
+| `PAM_TLS_OFFLOAD` | O que as threads fazem | Quando usar |
+| --- | --- | --- |
+| não definida (padrão) | handshake e a criptografia de cada registro; o worker lê e escreve texto claro num socketpair | a maior vazão com poucos workers |
+| `handshake` | só o handshake; a conexão volta ao worker, que cifra os registros | menos CPU por requisição e p99 menor, com alguma perda de vazão quando o worker já ocupa uma CPU inteira |
+
+Medido com 1 worker PHP, 64 conexões keep-alive, `/plaintext` e 3 CPUs
+(`benchmarks/core/profile/tls-modes.sh`): o modo `handshake` gastou de 34% a
+47% menos CPU por requisição que o padrão e teve p99 menor, mas serviu de 13%
+a 20% menos requisições por segundo, porque a thread do worker passa a cifrar
+todos os registros. Com 1 worker por CPU, o TLS na thread do worker serviu mais
+requisições por segundo que os dois modos. Qualquer outro valor de
+`PAM_TLS_OFFLOAD` mantém o padrão.
 
 ## Health e métricas
 

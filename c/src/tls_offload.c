@@ -85,6 +85,7 @@ struct relay {
     bool forwarded;       /* plaintext went to the worker during this pump */
     bool app_registered;  /* the worker's end is in the epoll set */
     bool dead;            /* closed; freed after the current epoll batch */
+    bool tcp_drained;     /* the last read of the client socket came back short */
     struct sockaddr_storage address;
     socklen_t address_length;
     relay *next; /* thread's list of relays (timeouts, stop) */
@@ -118,6 +119,8 @@ static tls_thread *threads;
 static unsigned thread_count;
 static unsigned next_thread;
 static uint64_t handshake_timeout_ms;
+/* handshakes only: the worker loop takes the socket and its SSL after the handshake */
+static bool handshakes_only;
 /* in handshake, or handed off and not taken by the loop yet */
 static atomic_size_t pending_connections;
 
@@ -181,6 +184,7 @@ static int relay_bio_read(BIO *bio, char *buffer, int length)
     for (;;) {
         ssize_t got = recv(r->tcp, buffer, (size_t) length, 0);
         if (got >= 0) {
+            r->tcp_drained = (size_t) got < (size_t) length;
             return (int) got;
         }
         if (errno == EINTR) {
@@ -249,8 +253,10 @@ static void relay_free(relay *r)
         close(r->app);
         r->app = -1;
     }
-    close(r->tcp);
-    r->tcp = -1;
+    if (r->tcp >= 0) {
+        close(r->tcp); /* -1: handed over to the worker loop with its SSL */
+        r->tcp = -1;
+    }
     r->next = t->graveyard;
     t->graveyard = r;
 }
@@ -338,6 +344,71 @@ static void handshake_finished(relay *r)
     }
 }
 
+/* handed to the worker loop once a handshake completed, in handshakes-only mode */
+typedef struct adoption {
+    int fd;
+    SSL *ssl;
+    char *queued; /* ciphertext the client socket did not take yet (session tickets) */
+    size_t queued_length;
+    struct sockaddr_storage address;
+    socklen_t address_length;
+} adoption;
+
+static void post_adoption(void *data)
+{
+    adoption *a = data;
+    atomic_fetch_sub(&pending_connections, 1);
+    pamc_tls_adopt(a->fd, a->ssl, a->queued, a->queued_length, (struct sockaddr *) &a->address, a->address_length);
+    free(a->queued);
+    free(a);
+}
+
+/* Handshakes-only mode: the worker loop takes the client socket and its SSL
+ * and runs the record layer itself (tls.c), with no socketpair in between.
+ * Records read ahead with the client's Finished (often its first request)
+ * stay in the SSL and move with it: the transports read them as soon as they
+ * take the connection, as after a handshake on the worker. false leaves the
+ * connection to the relay (no memory), which serves it as in the default mode. */
+static bool hand_over(relay *r)
+{
+    if (!flush_out(r)) {
+        relay_free(r);
+        return true;
+    }
+    adoption *a = malloc(sizeof *a);
+    if (a == NULL) {
+        return false;
+    }
+    if (epoll_ctl(r->thread->epoll_fd, EPOLL_CTL_DEL, r->tcp, NULL) != 0) {
+        free(a);
+        return false;
+    }
+    a->fd = r->tcp;
+    a->ssl = r->ssl;
+    a->queued = NULL;
+    a->queued_length = r->out_length - r->out_offset;
+    if (a->queued_length > 0) {
+        memmove(r->out, r->out + r->out_offset, a->queued_length);
+        a->queued = r->out;
+        r->out = NULL;
+        r->out_length = r->out_offset = r->out_capacity = 0;
+    }
+    memcpy(&a->address, &r->address, r->address_length);
+    a->address_length = r->address_length;
+    r->tcp = -1;
+    r->ssl = NULL;
+    r->handshaking = false; /* the count moves to the adoption */
+    if (!pamc_loop_post(post_adoption, a)) {
+        atomic_fetch_sub(&pending_connections, 1);
+        SSL_free(a->ssl);
+        close(a->fd);
+        free(a->queued);
+        free(a);
+    }
+    relay_free(r);
+    return true;
+}
+
 /* Decrypted data -> worker. false when the worker's end cannot take more now. */
 static bool drain_in(relay *r)
 {
@@ -361,10 +432,17 @@ static bool drain_in(relay *r)
     return true;
 }
 
+/*
+ * The helpers' epoll is level-triggered: a socket read that came back short
+ * took everything there was, and epoll reports the socket again when more
+ * arrives. So a direction stops after a short read instead of reading again
+ * only to get EAGAIN (one system call less per request on each side).
+ */
 static void client_to_app(relay *r)
 {
+    bool drained = false;
     while (!r->client_eof && !r->failed) {
-        if (!drain_in(r)) {
+        if (!drain_in(r) || drained) {
             return;
         }
         size_t got = 0;
@@ -377,6 +455,7 @@ static void client_to_app(relay *r)
             r->in_offset = 0;
             r->in_length = got;
             r->forwarded = true;
+            drained = r->tcp_drained && !SSL_has_pending(r->ssl);
             continue;
         }
         int error = SSL_get_error(r->ssl, rc);
@@ -424,6 +503,9 @@ static bool app_to_client(relay *r)
             return took;
         }
         took = true;
+        if ((size_t) got < sizeof plain && r->app_registered) {
+            break; /* short read: epoll reports the rest (relay_pump reads an unregistered end to the end) */
+        }
     }
     if (r->app_eof && !r->shutdown_sent && !r->failed) {
         r->shutdown_sent = true;
@@ -464,6 +546,9 @@ static void relay_pump(relay *r)
             if (r->failed) {
                 relay_free(r);
             }
+            return;
+        }
+        if (handshakes_only && hand_over(r)) {
             return;
         }
         handshake_finished(r);
@@ -719,7 +804,7 @@ static void stop_threads(unsigned count)
     thread_count = 0;
 }
 
-bool pamc_tls_offload_start(struct ssl_ctx_st *ctx, unsigned count, uint64_t timeout_ms)
+bool pamc_tls_offload_start(struct ssl_ctx_st *ctx, unsigned count, uint64_t timeout_ms, bool handshakes)
 {
     if (count == 0 || threads != NULL) {
         return threads != NULL;
@@ -740,6 +825,7 @@ bool pamc_tls_offload_start(struct ssl_ctx_st *ctx, unsigned count, uint64_t tim
     }
     offload_ctx = ctx;
     handshake_timeout_ms = timeout_ms;
+    handshakes_only = handshakes;
     for (unsigned i = 0; i < count; i++) {
         tls_thread *t = &threads[i];
         pthread_mutex_init(&t->lock, NULL);
