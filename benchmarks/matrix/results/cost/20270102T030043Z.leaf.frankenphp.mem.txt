@@ -1,0 +1,17 @@
+booted rss_mib=318 swap_mib=0 cgroup_mib=572 cgroup_high=3221225472 high_events=6449207
+/plaintext window 1 rss_mib=323 swap_mib=0 cgroup_mib=578 cgroup_high=3221225472 high_events=6449207
+/plaintext window 2 rss_mib=323 swap_mib=0 cgroup_mib=577 cgroup_high=3221225472 high_events=6449207
+/plaintext window 3 rss_mib=323 swap_mib=0 cgroup_mib=579 cgroup_high=3221225472 high_events=6449207
+/plaintext window 4 rss_mib=324 swap_mib=0 cgroup_mib=579 cgroup_high=3221225472 high_events=6449207
+/json window 1 rss_mib=323 swap_mib=0 cgroup_mib=579 cgroup_high=3221225472 high_events=6449207
+/json window 2 rss_mib=322 swap_mib=0 cgroup_mib=579 cgroup_high=3221225472 high_events=6449207
+/db window 1 rss_mib=324 swap_mib=0 cgroup_mib=582 cgroup_high=3221225472 high_events=6449207
+/db window 2 rss_mib=325 swap_mib=0 cgroup_mib=583 cgroup_high=3221225472 high_events=6449207
+/queries?n=20 window 1 rss_mib=345 swap_mib=0 cgroup_mib=603 cgroup_high=3221225472 high_events=6449207
+/queries?n=20 window 2 rss_mib=355 swap_mib=0 cgroup_mib=615 cgroup_high=3221225472 high_events=6449207
+/fortunes window 1 rss_mib=361 swap_mib=0 cgroup_mib=624 cgroup_high=3221225472 high_events=6449207
+/fortunes window 2 rss_mib=361 swap_mib=0 cgroup_mib=625 cgroup_high=3221225472 high_events=6449207
+/session window 1 rss_mib=362 swap_mib=0 cgroup_mib=628 cgroup_high=3221225472 high_events=6449207
+/session window 2 rss_mib=363 swap_mib=0 cgroup_mib=646 cgroup_high=3221225472 high_events=6449207
+/upload window 1 rss_mib=365 swap_mib=0 cgroup_mib=648 cgroup_high=3221225472 high_events=6449207
+/upload window 2 rss_mib=364 swap_mib=0 cgroup_mib=647 cgroup_high=3221225472 high_events=6449207

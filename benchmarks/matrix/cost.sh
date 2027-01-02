@@ -114,7 +114,7 @@ row() { echo "$framework,$server,\"$1\",$2,$3,$4,$5,\"${6:-}\"" >>"$csv"; }
 
 {
     echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "command: $0 $*"
+    echo "command: benchmarks/matrix/cost.sh $*"
     echo "machine: $(uname -srm); $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'); $(nproc) CPUs"
     echo "pam commit: $(git -C "$MATRIX" rev-parse HEAD 2>/dev/null || echo unknown)"
     echo "workers: 1; connections: $COST_CONNECTIONS; wrk threads: 1; window: ${COST_DURATION}s; warm-up: ${COST_WARMUP}s; repeats: $REPEATS; rss after: $RSS_REQUESTS requests a route"

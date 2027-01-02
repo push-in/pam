@@ -1,0 +1,504 @@
+== leaf fpm /plaintext repeat 1 (window 1 of 2): 1814 requests
+Ir per request 552522 (4 processes, idle 1 a request taken out)
+  php          446399  80.8%
+  jit            7637   1.4%
+  libc          36176   6.5%
+  server        62310  11.3%
+        78383 execute_ex'2
+        19508 _emalloc
+        19471 _php_import_environment_variables
+        19108 accel_init_interned_string_for_php
+        12476 zend_hash_update
+        12469 zend_mm_alloc_small_slow
+        11610 _efree
+        11197 zend_fetch_static_property_address_ex
+        11173 php_register_variable_ex
+         8532 zend_hash_find
+         8306 zend_hash_update_ind
+         7926 __memcpy_avx_unaligned_erms
+         7775 zend_array_dup
+         7740 __memset_avx2_unaligned_erms
+         5759 zend_create_closure_ex
+         5629 zend_fetch_class
+         5517 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         5158 zend_array_destroy
+         4936 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         4814 zend_hash_find_known_hash
+         4748 zend_hash_rehash
+         4730 _emalloc_56
+         4705 __strlen_avx2
+         4670 zend_fetch_dimension_address_read_IS
+         4486 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         3766 zif_array_merge
+         3693 persistent_compile_file
+         3523 zend_string_tolower_ex
+         3519 zend_get_called_scope
+         3480 0x0000000011600330'2
+== leaf fpm /plaintext repeat 2 (window 2 of 2): 2292 requests
+Ir per request 551985 (4 processes, idle 1 a request taken out)
+  php          445990  80.8%
+  jit            7630   1.4%
+  libc          36140   6.5%
+  server        62226  11.3%
+        78311 execute_ex'2
+        19490 _emalloc
+        19454 _php_import_environment_variables
+        19090 accel_init_interned_string_for_php
+        12464 zend_hash_update
+        12457 zend_mm_alloc_small_slow
+        11599 _efree
+        11187 zend_fetch_static_property_address_ex
+        11163 php_register_variable_ex
+         8525 zend_hash_find
+         8299 zend_hash_update_ind
+         7918 __memcpy_avx_unaligned_erms
+         7768 zend_array_dup
+         7733 __memset_avx2_unaligned_erms
+         5754 zend_create_closure_ex
+         5624 zend_fetch_class
+         5512 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         5153 zend_array_destroy
+         4931 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         4810 zend_hash_find_known_hash
+         4743 zend_hash_rehash
+         4725 _emalloc_56
+         4700 __strlen_avx2
+         4665 zend_fetch_dimension_address_read_IS
+         4482 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         3762 zif_array_merge
+         3690 persistent_compile_file
+         3520 zend_string_tolower_ex
+         3516 zend_get_called_scope
+         3477 0x0000000011600330'2
+== leaf fpm /json repeat 1 (window 1 of 2): 2272 requests
+Ir per request 551323 (4 processes, idle 1 a request taken out)
+  php          446153  80.9%
+  jit            7595   1.4%
+  libc          35700   6.5%
+  server        61876  11.2%
+        78483 execute_ex'2
+        19461 _emalloc
+        19446 _php_import_environment_variables
+        19083 accel_init_interned_string_for_php
+        12507 zend_hash_update
+        11739 zend_mm_alloc_small_slow
+        11562 _efree
+        11182 zend_fetch_static_property_address_ex
+        11158 php_register_variable_ex
+         8511 zend_hash_find
+         8295 zend_hash_update_ind
+         7923 __memcpy_avx_unaligned_erms
+         7765 zend_array_dup
+         7731 __memset_avx2_unaligned_erms
+         5752 zend_create_closure_ex
+         5621 zend_fetch_class
+         5510 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         5194 zend_array_destroy
+         4929 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         4836 zend_hash_find_known_hash
+         4750 _emalloc_56
+         4742 zend_hash_rehash
+         4663 zend_fetch_dimension_address_read_IS
+         4642 __strlen_avx2
+         4480 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         3761 zif_array_merge
+         3688 persistent_compile_file
+         3519 zend_string_tolower_ex
+         3515 zend_get_called_scope
+         3476 0x0000000011600330'2
+== leaf fpm /json repeat 2 (window 2 of 2): 2294 requests
+Ir per request 551651 (4 processes, idle 1 a request taken out)
+  php          446334  80.9%
+  jit            7598   1.4%
+  libc          35835   6.5%
+  server        61886  11.2%
+        78515 execute_ex'2
+        19469 _emalloc
+        19454 _php_import_environment_variables
+        19090 accel_init_interned_string_for_php
+        12512 zend_hash_update
+        11744 zend_mm_alloc_small_slow
+        11566 _efree
+        11187 zend_fetch_static_property_address_ex
+        11163 php_register_variable_ex
+         8515 zend_hash_find
+         8299 zend_hash_update_ind
+         7926 __memcpy_avx_unaligned_erms
+         7768 zend_array_dup
+         7734 __memset_avx2_unaligned_erms
+         5754 zend_create_closure_ex
+         5624 zend_fetch_class
+         5512 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         5196 zend_array_destroy
+         4931 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         4838 zend_hash_find_known_hash
+         4752 _emalloc_56
+         4743 zend_hash_rehash
+         4665 zend_fetch_dimension_address_read_IS
+         4644 __strlen_avx2
+         4482 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         3762 zif_array_merge
+         3690 persistent_compile_file
+         3520 zend_string_tolower_ex
+         3516 zend_get_called_scope
+         3477 0x0000000011600330'2
+== leaf fpm /db repeat 1 (window 1 of 2): 2118 requests
+Ir per request 579471 (4 processes, idle 1 a request taken out)
+  php          458903  79.2%
+  jit            8137   1.4%
+  libc          39323   6.8%
+  server        73109  12.6%
+        79495 execute_ex'2
+        20404 _emalloc
+        19459 _php_import_environment_variables
+        19096 accel_init_interned_string_for_php
+        12737 zend_hash_update
+        12693 zend_mm_alloc_small_slow
+        12464 _efree
+        11539 zend_fetch_static_property_address_ex
+        11166 php_register_variable_ex
+         8898 zend_hash_find
+         8598 __memcpy_avx_unaligned_erms
+         8301 zend_hash_update_ind
+         7791 __memset_avx2_unaligned_erms
+         7770 zend_array_dup
+         5815 zend_fetch_class
+         5756 zend_create_closure_ex
+         5615 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         5382 zend_array_destroy
+         5028 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         4985 zend_hash_find_known_hash
+         4917 __strlen_avx2
+         4909 _emalloc_56
+         4842 zend_hash_rehash
+         4667 zend_fetch_dimension_address_read_IS
+         4571 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         3812 zend_string_tolower_ex
+         3763 zif_array_merge
+         3691 persistent_compile_file
+         3517 zend_get_called_scope
+         3500 0x0000000011600330'2
+== leaf fpm /db repeat 2 (window 2 of 2): 2085 requests
+Ir per request 579476 (4 processes, idle 1 a request taken out)
+  php          458931  79.2%
+  jit            8138   1.4%
+  libc          39322   6.8%
+  server        73087  12.6%
+        79500 execute_ex'2
+        20405 _emalloc
+        19460 _php_import_environment_variables
+        19097 accel_init_interned_string_for_php
+        12738 zend_hash_update
+        12694 zend_mm_alloc_small_slow
+        12465 _efree
+        11540 zend_fetch_static_property_address_ex
+        11167 php_register_variable_ex
+         8899 zend_hash_find
+         8597 __memcpy_avx_unaligned_erms
+         8302 zend_hash_update_ind
+         7792 __memset_avx2_unaligned_erms
+         7771 zend_array_dup
+         5815 zend_fetch_class
+         5756 zend_create_closure_ex
+         5615 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         5383 zend_array_destroy
+         5028 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         4985 zend_hash_find_known_hash
+         4917 __strlen_avx2
+         4910 _emalloc_56
+         4843 zend_hash_rehash
+         4667 zend_fetch_dimension_address_read_IS
+         4571 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         3813 zend_string_tolower_ex
+         3763 zif_array_merge
+         3691 persistent_compile_file
+         3517 zend_get_called_scope
+         3500 0x0000000011600330'2
+== leaf fpm /queries?n=20 repeat 1 (window 1 of 2): 1352 requests
+Ir per request 817949 (4 processes, idle 2 a request taken out)
+  php          576391  70.5%
+  jit           12068   1.5%
+  libc          68568   8.4%
+  server       160924  19.7%
+        95226 execute_ex'2
+        24522 _emalloc
+        19501 _php_import_environment_variables
+        19229 accel_init_interned_string_for_php
+        18386 _efree
+        18040 0x0000000000023400
+        16772 zend_hash_update
+        16659 __memcpy_avx_unaligned_erms
+        13808 zend_mm_alloc_small_slow
+        11791 zend_fetch_static_property_address_ex
+        11443 php_register_variable_ex
+         9645 zend_hash_find
+         8432 zend_hash_update_ind
+         8422 __memset_avx2_unaligned_erms
+         8178 zend_array_destroy
+         8027 0x000000000001d6b0
+         8026 zend_array_dup
+         7880 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         7349 zend_create_closure_ex
+         7143 _emalloc_56
+         7026 zend_hash_find_known_hash
+         6684 zend_fetch_class
+         6543 ____strtol_l_internal
+         6476 __strlen_avx2
+         6391 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         6277 php_json_escape_string
+         5707 php_json_encode_zval'2
+         5671 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         5553 0x00000000000216c0
+         5475 php_json_encode_array'2
+== leaf fpm /queries?n=20 repeat 2 (window 2 of 2): 1325 requests
+Ir per request 818033 (4 processes, idle 2 a request taken out)
+  php          576462  70.5%
+  jit           12069   1.5%
+  libc          68576   8.4%
+  server       160928  19.7%
+        95238 execute_ex'2
+        24526 _emalloc
+        19503 _php_import_environment_variables
+        19231 accel_init_interned_string_for_php
+        18389 _efree
+        18042 0x0000000000023400
+        16774 zend_hash_update
+        16662 __memcpy_avx_unaligned_erms
+        13810 zend_mm_alloc_small_slow
+        11793 zend_fetch_static_property_address_ex
+        11445 php_register_variable_ex
+         9646 zend_hash_find
+         8433 zend_hash_update_ind
+         8423 __memset_avx2_unaligned_erms
+         8179 zend_array_destroy
+         8028 0x000000000001d6b0
+         8027 zend_array_dup
+         7881 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         7350 zend_create_closure_ex
+         7144 _emalloc_56
+         7027 zend_hash_find_known_hash
+         6685 zend_fetch_class
+         6544 ____strtol_l_internal
+         6477 __strlen_avx2
+         6391 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         6278 php_json_escape_string
+         5708 php_json_encode_zval'2
+         5672 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         5553 0x00000000000216c0
+         5476 php_json_encode_array'2
+== leaf fpm /fortunes repeat 1 (window 1 of 2): 1655 requests
+Ir per request 713945 (4 processes, idle 1 a request taken out)
+  php          576345  80.7%
+  jit            9612   1.3%
+  libc          44461   6.2%
+  server        83528  11.7%
+        95791 execute_ex'2
+        28697 php_escape_html_entities_ex
+        21903 _emalloc
+        19480 _php_import_environment_variables
+        19116 accel_init_interned_string_for_php
+        15045 zend_hash_update
+        14394 _efree
+        13347 get_next_char
+        13295 zend_mm_alloc_small_slow
+        11769 zend_fetch_static_property_address_ex
+        11178 php_register_variable_ex
+        10673 __memcpy_avx_unaligned_erms
+         9244 zend_hash_find
+         8441 ZEND_FETCH_DIM_R_SPEC_CV_CONST_HANDLER
+         8311 zend_call_function'2
+         8310 zend_hash_update_ind
+         8116 __memset_avx2_unaligned_erms
+         8074 zend_array_dup
+         7829 zend_hash_find_known_hash
+         6018 zend_array_destroy
+         5934 zend_fetch_class
+         5884 zend_create_closure_ex
+         5772 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         5542 _emalloc_56
+         5311 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         5191 __strlen_avx2
+         5033 zend_hash_rehash
+         4752 zend_fetch_dimension_address_read_IS
+         4620 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         4040 php_output_handler_op
+== leaf fpm /fortunes repeat 2 (window 2 of 2): 1839 requests
+Ir per request 713613 (4 processes, idle 1 a request taken out)
+  php          576067  80.7%
+  jit            9608   1.3%
+  libc          44441   6.2%
+  server        83498  11.7%
+        95745 execute_ex'2
+        28683 php_escape_html_entities_ex
+        21893 _emalloc
+        19470 _php_import_environment_variables
+        19107 accel_init_interned_string_for_php
+        15038 zend_hash_update
+        14387 _efree
+        13341 get_next_char
+        13289 zend_mm_alloc_small_slow
+        11763 zend_fetch_static_property_address_ex
+        11172 php_register_variable_ex
+        10668 __memcpy_avx_unaligned_erms
+         9240 zend_hash_find
+         8437 ZEND_FETCH_DIM_R_SPEC_CV_CONST_HANDLER
+         8307 zend_call_function'2
+         8306 zend_hash_update_ind
+         8113 __memset_avx2_unaligned_erms
+         8070 zend_array_dup
+         7825 zend_hash_find_known_hash
+         6015 zend_array_destroy
+         5931 zend_fetch_class
+         5881 zend_create_closure_ex
+         5769 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         5539 _emalloc_56
+         5308 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         5189 __strlen_avx2
+         5031 zend_hash_rehash
+         4750 zend_fetch_dimension_address_read_IS
+         4618 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         4038 php_output_handler_op
+== leaf fpm /session repeat 1 (window 1 of 2): 2171 requests
+Ir per request 601410 (4 processes, idle 1 a request taken out)
+  php          483891  80.5%
+  jit            8325   1.4%
+  libc          40897   6.8%
+  server        68298  11.4%
+        85307 execute_ex'2
+        21032 _emalloc
+        19664 accel_init_interned_string_for_php
+        19457 _php_import_environment_variables
+        12920 _efree
+        12919 zend_hash_update
+        12692 zend_mm_alloc_small_slow
+        12286 php_register_variable_ex
+        11585 zend_fetch_static_property_address_ex
+         9290 zend_hash_find
+         8603 __memcpy_avx_unaligned_erms
+         8588 zend_hash_update_ind
+         8157 __memset_avx2_unaligned_erms
+         7998 zend_array_dup
+         6150 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         6135 zend_create_closure_ex
+         5915 zend_fetch_class
+         5662 zend_array_destroy
+         5654 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         5496 zend_hash_find_known_hash
+         5013 _emalloc_56
+         4981 __strlen_avx2
+         4974 zend_hash_rehash
+         4921 zend_fetch_dimension_address_read_IS
+         4612 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         4184 ngx_http_parse_header_line
+         3903 zend_string_tolower_ex
+         3805 zif_array_merge
+         3798 0x0000000011600330'2
+         3705 zend_get_called_scope
+== leaf fpm /session repeat 2 (window 2 of 2): 2052 requests
+Ir per request 601316 (4 processes, idle 1 a request taken out)
+  php          483786  80.5%
+  jit            8326   1.4%
+  libc          40926   6.8%
+  server        68279  11.4%
+        85284 execute_ex'2
+        21026 _emalloc
+        19659 accel_init_interned_string_for_php
+        19452 _php_import_environment_variables
+        12917 _efree
+        12916 zend_hash_update
+        12688 zend_mm_alloc_small_slow
+        12283 php_register_variable_ex
+        11581 zend_fetch_static_property_address_ex
+         9288 zend_hash_find
+         8603 __memcpy_avx_unaligned_erms
+         8585 zend_hash_update_ind
+         8156 __memset_avx2_unaligned_erms
+         7996 zend_array_dup
+         6148 ZEND_INIT_STATIC_METHOD_CALL_SPEC_UNUSED_CONST_HANDLER
+         6133 zend_create_closure_ex
+         5913 zend_fetch_class
+         5660 zend_array_destroy
+         5652 ZEND_INIT_STATIC_METHOD_CALL_SPEC_CONST_CONST_HANDLER
+         5495 zend_hash_find_known_hash
+         5012 _emalloc_56
+         4985 __strlen_avx2
+         4973 zend_hash_rehash
+         4920 zend_fetch_dimension_address_read_IS
+         4611 ZEND_FETCH_STATIC_PROP_R_SPEC_HANDLER
+         4183 ngx_http_parse_header_line
+         3902 zend_string_tolower_ex
+         3804 zif_array_merge
+         3797 0x0000000011600330'2
+         3704 zend_get_called_scope
+== leaf fpm /upload repeat 1 (window 1 of 2): 357 requests
+Ir per request 6465034 (4 processes, idle 7 a request taken out)
+  php         4200885  65.0%
+  jit          963601  14.9%
+  libc         281736   4.4%
+  server      1018819  15.8%
+       996180 php_json_yyparse
+       940038 0x0000000011600990
+       733386 SHA256_Transform_sse2
+       470538 php_escape_html_entities_ex
+       446998 php_json_scan
+       305474 _emalloc
+       208308 _efree
+       148032 php_html_entities
+       142233 zend_binary_strcasecmp
+       141403 determine_charset
+       137826 get_next_char
+       122350 zend_array_destroy'2
+       121932 zend_array_dup
+        83870 execute_ex'2
+        66562 zend_mm_alloc_small_slow
+        64103 zend_hash_fupdate
+        63835 zend_hash_func
+        59044 _femalloc
+        58174 __memcpy_avx_unaligned_erms
+        58130 zend_hash_lookup
+        52929 ____strtol_l_internal
+        51384 __memcpy_chk_avx_unaligned_erms
+        49827 zif_is_string
+        47991 zend_hash_next_index_finsert
+        47225 __memcmp_avx2_movbe
+        35873 __strlen_avx2
+        35367 php_json_parser_object_update
+        30154 zif_is_array
+        27062 _efree_56
+        24050 _emalloc_56
+== leaf fpm /upload repeat 2 (window 2 of 2): 269 requests
+Ir per request 6511502 (4 processes, idle 9 a request taken out)
+  php         4230996  65.0%
+  jit          970511  14.9%
+  libc         283780   4.4%
+  server      1026224  15.8%
+      1003323 php_json_yyparse
+       946778 0x0000000011600990
+       738645 SHA256_Transform_sse2
+       473912 php_escape_html_entities_ex
+       450203 php_json_scan
+       307665 _emalloc
+       209801 _efree
+       149093 php_html_entities
+       143253 zend_binary_strcasecmp
+       142417 determine_charset
+       138814 get_next_char
+       123227 zend_array_destroy'2
+       122807 zend_array_dup
+        84472 execute_ex'2
+        67039 zend_mm_alloc_small_slow
+        64563 zend_hash_fupdate
+        64293 zend_hash_func
+        59467 _femalloc
+        58597 __memcpy_avx_unaligned_erms
+        58547 zend_hash_lookup
+        53309 ____strtol_l_internal
+        51753 __memcpy_chk_avx_unaligned_erms
+        50184 zif_is_string
+        48335 zend_hash_next_index_finsert
+        47560 __memcmp_avx2_movbe
+        36130 __strlen_avx2
+        35621 php_json_parser_object_update
+        30370 zif_is_array
+        27256 _efree_56
+        24223 _emalloc_56

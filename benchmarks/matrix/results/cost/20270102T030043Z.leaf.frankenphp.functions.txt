@@ -1,0 +1,504 @@
+== leaf frankenphp /plaintext repeat 1 (window 3 of 4): 4976 requests
+Ir per request 214505 (1 processes, idle 0 a request taken out)
+  php           36793  17.2%
+  jit            9100   4.2%
+  libc              0   0.0%
+  server       168613  78.6%
+        10036 0x0000000005fa3ee0
+         6623 0x0000000005fa5d60
+         6186 0x0000000065015e70
+         4662 zend_hash_update
+         4282 0x0000000005ffaf60
+         4042 0x0000000005fa54c0
+         3969 0x0000000005f93f60
+         3275 0x000000000631f460
+         3135 _efree
+         3109 0x0000000005f8f0e0
+         2949 0x0000000005f91060
+         2608 0x0000000005fa2e20
+         2476 0x0000000005f905a0
+         2406 _emalloc
+         2380 0x0000000005f8da20
+         2310 0x00000000060ceee0
+         2215 0x000000000a055140
+         2182 zend_fetch_class
+         2003 0x0000000007a96cb0
+         1932 0x0000000007a19b90
+         1924 zend_array_destroy
+         1901 0x0000000007acbff0
+         1811 zend_hash_update_ind
+         1803 0x000000000a0555b0
+         1798 zend_fetch_debug_backtrace
+         1763 0x0000000065018d50
+         1727 0x0000000005f71140
+         1677 0x0000000005fba340
+         1636 0x0000000005ffa240
+         1581 0x0000000005f94a80
+== leaf frankenphp /plaintext repeat 2 (window 4 of 4): 4678 requests
+Ir per request 211032 (1 processes, idle 0 a request taken out)
+  php           36778  17.4%
+  jit            9096   4.3%
+  libc              0   0.0%
+  server       165159  78.3%
+         9224 0x0000000005fa3ee0
+         6184 0x0000000065015e70
+         6167 0x0000000005fa5d60
+         4661 zend_hash_update
+         4069 0x0000000005ffaf60
+         3776 0x0000000005fa54c0
+         3659 0x0000000005f93f60
+         3274 0x000000000631f460
+         3134 _efree
+         3110 0x0000000005f8f0e0
+         2992 0x0000000005f91060
+         2775 0x0000000005fa2e20
+         2511 0x0000000005f905a0
+         2405 _emalloc
+         2357 0x0000000005f8da20
+         2310 0x00000000060ceee0
+         2213 0x000000000a055140
+         2181 zend_fetch_class
+         2002 0x0000000007a96cb0
+         1931 0x0000000007a19b90
+         1923 zend_array_destroy
+         1900 0x0000000007acbff0
+         1810 zend_hash_update_ind
+         1802 0x000000000a0555b0
+         1797 zend_fetch_debug_backtrace
+         1762 0x0000000065018d50
+         1727 0x0000000005f71140
+         1630 0x0000000005ffa240
+         1581 0x0000000005f94a80
+         1534 0x0000000005f83de0
+== leaf frankenphp /json repeat 1 (window 1 of 2): 4754 requests
+Ir per request 210797 (1 processes, idle 0 a request taken out)
+  php           37162  17.6%
+  jit            9184   4.4%
+  libc              0   0.0%
+  server       164451  78.0%
+         9126 0x0000000005fa3ee0
+         6186 0x0000000065015e70
+         6154 0x0000000005fa5d60
+         4723 zend_hash_update
+         4011 0x0000000005ffaf60
+         3745 0x0000000005fa54c0
+         3618 0x0000000005f93f60
+         3358 0x000000000631f460
+         3135 _efree
+         3111 0x0000000005f8f0e0
+         2997 0x0000000005f91060
+         2737 0x0000000005fa2e20
+         2515 0x0000000005f905a0
+         2373 0x0000000005f8da20
+         2364 _emalloc
+         2310 0x00000000060ceee0
+         2184 0x000000000a055140
+         2181 zend_fetch_class
+         2003 0x0000000007a96cb0
+         1976 zend_array_destroy
+         1933 0x0000000007a19b90
+         1901 0x0000000007acbff0
+         1835 0x00000000650197e0
+         1811 zend_hash_update_ind
+         1805 0x000000000a0555b0
+         1798 zend_fetch_debug_backtrace
+         1727 0x0000000005f71140
+         1630 0x0000000005ffa240
+         1581 0x0000000005f94a80
+         1534 0x0000000005f83de0
+== leaf frankenphp /json repeat 2 (window 2 of 2): 4720 requests
+Ir per request 210359 (1 processes, idle 0 a request taken out)
+  php           37150  17.7%
+  jit            9182   4.4%
+  libc              0   0.0%
+  server       164028  78.0%
+         9134 0x0000000005fa3ee0
+         6184 0x0000000005fa5d60
+         6184 0x0000000065015e70
+         4721 zend_hash_update
+         4028 0x0000000005ffaf60
+         3744 0x0000000005fa54c0
+         3638 0x0000000005f93f60
+         3358 0x000000000631f460
+         3134 _efree
+         3107 0x0000000005f8f0e0
+         2998 0x0000000005f91060
+         2752 0x0000000005fa2e20
+         2516 0x0000000005f905a0
+         2363 _emalloc
+         2354 0x0000000005f8da20
+         2309 0x00000000060ceee0
+         2184 0x000000000a055140
+         2181 zend_fetch_class
+         2003 0x0000000007a96cb0
+         1976 zend_array_destroy
+         1931 0x0000000007a19b90
+         1900 0x0000000007acbff0
+         1834 0x00000000650197e0
+         1810 zend_hash_update_ind
+         1804 0x000000000a0555b0
+         1797 zend_fetch_debug_backtrace
+         1727 0x0000000005f71140
+         1629 0x0000000005ffa240
+         1581 0x0000000005f94a80
+         1533 0x0000000005f83de0
+== leaf frankenphp /db repeat 1 (window 1 of 2): 4243 requests
+Ir per request 222388 (1 processes, idle 0 a request taken out)
+  php           38638  17.4%
+  jit            9461   4.3%
+  libc              0   0.0%
+  server       174290  78.4%
+         8866 0x0000000005fa3ee0
+         7767 0x0000000005fa5d60
+         6186 0x0000000065015e70
+         4901 zend_hash_update
+         4773 0x0000000005fa54c0
+         4529 0x0000000005ffaf60
+         4272 0x0000000005f93f60
+         3359 0x000000000631f460
+         3335 _efree
+         3163 0x0000000005f91060
+         3108 0x0000000005f8f0e0
+         3074 0x0000000005fa2e20
+         2777 0x0000000005f8da20
+         2650 0x0000000005f905a0
+         2466 _emalloc
+         2310 0x00000000060ceee0
+         2275 0x000000000a055140
+         2182 zend_fetch_class
+         2110 0x000000006501a470
+         2100 zend_array_destroy
+         2038 0x000000000a0555b0
+         2003 0x0000000007a96cb0
+         1932 0x0000000007a19b90
+         1901 0x0000000007acbff0
+         1811 zend_hash_update_ind
+         1798 zend_fetch_debug_backtrace
+         1727 0x0000000005f71140
+         1609 0x0000000005ffa240
+         1581 0x0000000005f94a80
+         1534 0x0000000005f83de0
+== leaf frankenphp /db repeat 2 (window 2 of 2): 4011 requests
+Ir per request 221019 (1 processes, idle 1 a request taken out)
+  php           38651  17.5%
+  jit            9464   4.3%
+  libc              0   0.0%
+  server       172904  78.2%
+         9013 0x0000000005fa3ee0
+         7189 0x0000000005fa5d60
+         6188 0x0000000065015e70
+         4903 zend_hash_update
+         4422 0x0000000005fa54c0
+         4317 0x0000000005ffaf60
+         4059 0x0000000005f93f60
+         3360 0x000000000631f460
+         3337 _efree
+         3107 0x0000000005f8f0e0
+         3095 0x0000000005f91060
+         2844 0x0000000005fa2e20
+         2597 0x0000000005f8da20
+         2596 0x0000000005f905a0
+         2467 _emalloc
+         2311 0x00000000060ceee0
+         2276 0x000000000a055140
+         2182 zend_fetch_class
+         2111 0x000000006501a470
+         2101 zend_array_destroy
+         2038 0x000000000a0555b0
+         2004 0x0000000007a96cb0
+         1933 0x0000000007a19b90
+         1902 0x0000000007acbff0
+         1812 zend_hash_update_ind
+         1799 zend_fetch_debug_backtrace
+         1727 0x0000000005f71140
+         1618 0x0000000005ffa240
+         1581 0x0000000005f94a80
+         1534 0x0000000005f83de0
+== leaf frankenphp /queries?n=20 repeat 1 (window 1 of 2): 1525 requests
+Ir per request 479148 (1 processes, idle 1 a request taken out)
+  php           90451  18.9%
+  jit           19837   4.1%
+  libc              0   0.0%
+  server       368861  77.0%
+        10334 pqParseInput3
+        10281 0x000000000a0555b0
+         9485 zend_hash_update
+         9443 _efree
+         9405 0x00000000650248bc
+         8746 0x0000000005fa3ee0
+         8131 0x0000000007e9f2a0
+         8104 0x0000000005fa5d60
+         7149 pqCheckOutBufferSpace
+         6809 pqGetInt
+         6424 _emalloc
+         6257 0x0000000007ea0bb0'2
+         6184 0x0000000065015e70
+         6090 0x0000000007ea13c0'2
+         5045 0x0000000005fa54c0
+         4937 zend_array_destroy
+         4806 0x00000000084a47e0
+         4734 0x0000000005ffaf60
+         4726 pqGets
+         4685 0x0000000005f8da20
+         4482 0x0000000005f93f60
+         4407 0x000000000a055140
+         4085 pqPutInt
+         3985 0x000000000849d7a0
+         3965 0x000000000a053f30
+         3868 0x000000000a055120
+         3845 pqResultStrdup
+         3585 0x000000000814b790
+         3545 pqResultAlloc
+         3364 0x000000000a053c50
+== leaf frankenphp /queries?n=20 repeat 2 (window 2 of 2): 1433 requests
+Ir per request 482234 (1 processes, idle 1 a request taken out)
+  php           90458  18.8%
+  jit           19839   4.1%
+  libc              0   0.0%
+  server       371938  77.1%
+        10334 pqParseInput3
+        10301 0x000000000a0555b0
+         9486 zend_hash_update
+         9444 _efree
+         9406 0x00000000650248bc
+         9284 0x0000000005fa3ee0
+         8624 0x0000000005fa5d60
+         8131 0x0000000007e9f2a0
+         7150 pqCheckOutBufferSpace
+         6809 pqGetInt
+         6423 _emalloc
+         6259 0x0000000007ea0bb0'2
+         6185 0x0000000065015e70
+         6090 0x0000000007ea13c0'2
+         5374 0x0000000005fa54c0
+         5027 0x0000000005ffaf60
+         4938 zend_array_destroy
+         4807 0x00000000084a47e0
+         4775 0x0000000005f8da20
+         4760 0x0000000005f93f60
+         4727 pqGets
+         4407 0x000000000a055140
+         4086 pqPutInt
+         3986 0x000000000849d7a0
+         3966 0x000000000a053f30
+         3869 0x000000000a055120
+         3845 pqResultStrdup
+         3585 0x000000000814b790
+         3545 pqResultAlloc
+         3415 0x0000000005fa2e20
+== leaf frankenphp /fortunes repeat 1 (window 1 of 2): 2401 requests
+Ir per request 379266 (1 processes, idle 1 a request taken out)
+  php          122260  32.2%
+  jit           18341   4.8%
+  libc              0   0.0%
+  server       238666  62.9%
+        40415 php_escape_html_entities_ex
+        14585 0x000000000796b4b0
+         9673 0x0000000005fa3ee0
+         8747 zend_call_function'2
+         8579 0x0000000005fa5d60
+         7744 zend_hash_update
+         6191 0x0000000065015e70
+         5998 _efree
+         5930 0x000000000a0555b0
+         5468 zend_hash_find_known_hash
+         5278 0x0000000005fa54c0
+         5264 0x0000000007a096a0
+         5095 0x0000000065028c00
+         4985 0x0000000005ffaf60
+         4779 0x000000000a055140
+         4779 0x0000000065027470
+         4702 0x0000000005f93f60
+         4674 0x0000000007a09320
+         4563 _emalloc
+         3397 0x0000000005fa2e20
+         3280 0x000000000631f460
+         3174 0x0000000005f91060
+         3114 0x0000000005f8f0e0
+         2910 0x0000000005f8da20
+         2716 zend_array_destroy
+         2658 0x0000000005f905a0
+         2349 zend_fetch_class
+         2346 0x0000000007940400
+         2314 0x00000000060ceee0
+         2169 zend_array_destroy'2
+== leaf frankenphp /fortunes repeat 2 (window 2 of 2): 2334 requests
+Ir per request 372121 (1 processes, idle 1 a request taken out)
+  php          122328  32.9%
+  jit           18352   4.9%
+  libc              0   0.0%
+  server       231441  62.2%
+        40435 php_escape_html_entities_ex
+        14593 0x000000000796b4b0
+         8751 zend_call_function'2
+         8090 0x0000000005fa3ee0
+         7748 zend_hash_update
+         7061 0x0000000005fa5d60
+         6195 0x0000000065015e70
+         6002 _efree
+         5933 0x000000000a0555b0
+         5470 zend_hash_find_known_hash
+         5267 0x0000000007a096a0
+         5097 0x0000000065028c00
+         4781 0x000000000a055140
+         4781 0x0000000065027470
+         4676 0x0000000007a09320
+         4567 _emalloc
+         4318 0x0000000005fa54c0
+         4126 0x0000000005ffaf60
+         3890 0x0000000005f93f60
+         3281 0x000000000631f460
+         3170 0x0000000005f91060
+         3114 0x0000000005f8f0e0
+         2894 0x0000000005f8da20
+         2793 0x0000000005fa2e20
+         2717 zend_array_destroy
+         2655 0x0000000005f905a0
+         2350 zend_fetch_class
+         2347 0x0000000007940400
+         2314 0x00000000060ceee0
+         2170 zend_array_destroy'2
+== leaf frankenphp /session repeat 1 (window 1 of 2): 2176 requests
+Ir per request 277159 (1 processes, idle 1 a request taken out)
+  php           54128  19.5%
+  jit           12022   4.3%
+  libc              0   0.0%
+  server       211011  76.1%
+        11063 0x0000000005fa3ee0
+         7574 0x0000000005fa5d60
+         6199 0x0000000065015e70
+         5144 zend_hash_update
+         4720 _efree
+         4692 0x0000000005ffaf60
+         4655 0x0000000005fa54c0
+         4605 0x000000000a055140
+         4451 0x0000000005f93f60
+         4123 0x000000000631f460
+         3464 _emalloc
+         3258 0x0000000005f8f0e0
+         3023 0x0000000005f91060
+         3009 0x000000000a0555b0
+         2983 0x0000000005fa2e20
+         2898 0x0000000005f905a0
+         2754 0x0000000065012d70
+         2695 0x0000000005f71140
+         2683 zend_fetch_class
+         2560 0x0000000005f8da20
+         2493 zend_array_destroy
+         2418 0x0000000007acbff0
+         2409 0x0000000007a96cb0
+         2332 0x0000000005f73100
+         2313 0x00000000060ceee0
+         2107 sapi_header_op
+         2045 zend_hash_update_ind
+         2001 0x0000000007d944f0
+         1984 zend_hash_find
+         1938 0x000000000a04e6b0
+== leaf frankenphp /session repeat 2 (window 2 of 2): 2050 requests
+Ir per request 278990 (1 processes, idle 1 a request taken out)
+  php           54042  19.4%
+  jit           12001   4.3%
+  libc              0   0.0%
+  server       212947  76.3%
+        11965 0x0000000005fa3ee0
+         7597 0x0000000005fa5d60
+         6188 0x0000000065015e70
+         5137 zend_hash_update
+         4837 0x0000000005fa54c0
+         4832 0x0000000005ffaf60
+         4712 _efree
+         4607 0x000000000a055140
+         4463 0x0000000005f93f60
+         4117 0x000000000631f460
+         3459 _emalloc
+         3259 0x0000000005f8f0e0
+         3172 0x0000000005fa2e20
+         3004 0x000000000a0555b0
+         2981 0x0000000005f91060
+         2858 0x0000000005f905a0
+         2749 0x0000000065012d70
+         2709 0x0000000005f71140
+         2678 zend_fetch_class
+         2564 0x0000000005f8da20
+         2489 zend_array_destroy
+         2414 0x0000000007acbff0
+         2405 0x0000000007a96cb0
+         2333 0x0000000005f73100
+         2314 0x00000000060ceee0
+         2103 sapi_header_op
+         2042 zend_hash_update_ind
+         1998 0x0000000007d944f0
+         1981 zend_hash_find
+         1935 0x000000000a04e6b0
+== leaf frankenphp /upload repeat 1 (window 1 of 2): 231 requests
+Ir per request 6844650 (1 processes, idle 9 a request taken out)
+  php         2152292  31.4%
+  jit         1080657  15.8%
+  libc              0   0.0%
+  server      3611709  52.8%
+      1073205 0x000000006500e450
+      1028405 0x0000000007ea2760
+       774920 0x0000000007e2cfe0
+       647063 php_escape_html_entities_ex
+       501919 0x0000000007ea3590
+       347199 _emalloc
+       242448 _efree
+       162444 0x000000000796d190
+       153424 0x000000000796b4b0
+       146867 0x000000000796c170
+       140933 zend_binary_strcasecmp
+       130760 _femalloc
+       123400 zend_array_destroy'2
+       109457 zend_array_dup
+       108302 0x000000000a04dac0
+        70149 0x000000000a0555b0
+        69793 zend_hash_fupdate
+        67231 0x000000000a055140
+        64584 zend_hash_func
+        60309 zend_hash_lookup
+        54248 zend_hash_next_index_finsert
+        54021 0x000000000a055120
+        50101 0x00000000079b1370
+        42428 _efree_56
+        38982 0x0000000007ea33d0
+        33759 0x000000000a051660
+        30101 0x00000000079b13c0
+        29044 zend_string_hash_func
+        26091 rc_dtor_func'2
+        25838 gc_possible_root
+== leaf frankenphp /upload repeat 2 (window 2 of 2): 224 requests
+Ir per request 6834355 (1 processes, idle 9 a request taken out)
+  php         2121281  31.0%
+  jit         1064363  15.6%
+  libc              0   0.0%
+  server      3648720  53.4%
+      1056993 0x000000006500e450
+      1015982 0x0000000007ea2760
+       762201 0x0000000007e2cfe0
+       637279 php_escape_html_entities_ex
+       495856 0x0000000007ea3590
+       342475 _emalloc
+       239172 _efree
+       159990 0x000000000796d190
+       151103 0x000000000796b4b0
+       144649 0x000000000796c170
+       138805 zend_binary_strcasecmp
+       129032 _femalloc
+       121821 zend_array_destroy'2
+       107822 zend_array_dup
+       106525 0x000000000a04dac0
+        69222 0x000000000a0555b0
+        68950 zend_hash_fupdate
+        66167 0x000000000a055140
+        63705 zend_hash_func
+        59399 zend_hash_lookup
+        53592 zend_hash_next_index_finsert
+        53206 0x000000000a055120
+        49344 0x00000000079b1370
+        41884 _efree_56
+        38511 0x0000000007ea33d0
+        33351 0x000000000a051660
+        29647 0x00000000079b13c0
+        28649 zend_string_hash_func
+        25757 rc_dtor_func'2
+        25449 gc_possible_root

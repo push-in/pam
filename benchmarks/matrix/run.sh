@@ -85,7 +85,7 @@ echo "round,framework,server,route,rps,p50_ms,p99_ms,errors,non2xx,pss_mib,anon_
 
 {
     echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "command: $0 $*"
+    echo "command: benchmarks/matrix/run.sh $*"
     echo "machine: $(uname -srm); $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'); $(nproc) CPUs"
     echo "pam commit: $(git -C "$MATRIX" rev-parse HEAD 2>/dev/null || echo unknown)"
     echo "workers: $WORKERS; connections: $CONNECTIONS; wrk threads: $THREADS; duration: $DURATION; warm-up: $WARMUP; rounds: $ROUNDS"
