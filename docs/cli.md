@@ -74,6 +74,13 @@ sudo -u www-data env PAM_TRUSTED_DIRS=/srv/app pam artisan queue:work
 (`autoload` and `autoload-dev`, for example `app/`, `database/` and `tests/` in
 the API template); otherwise `src/` or `app/`.
 
+When PHPStan is installed (`vendor/bin/phpstan`), `pam lint` runs it after the
+formatter and `composer validate`. With a `phpstan.neon`, `phpstan.neon.dist`
+or `phpstan.dist.neon`, the config alone decides what is analysed. Without
+one, `pam lint` passes the template paths that exist (`app`, `bootstrap`,
+`database`, `routes.php`, `src` and `tests`) at PHPStan's default level and
+prints which; list `paths` in `phpstan.neon` to choose them.
+
 `pam test` runs the `test` script of `composer.json` when the project declares
 one, the convention of `composer test`. With runner arguments (`pam test
 --filter UserTest`), `--pest` or `--phpunit`, or without a script, it runs Pest

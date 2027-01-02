@@ -40,12 +40,44 @@ final class Quality
         }
         $phpstan = Paths::join($project, 'vendor/bin/phpstan');
         if (is_file($phpstan)) {
-            return self::runPhpTool($project, $phpstan, ['analyse', '--no-progress', '--memory-limit=1G']);
+            $paths = self::phpstanPaths($project);
+            if ($paths === []) {
+                $io->errLine('PHPStan has no phpstan.neon and the project none of app/, bootstrap/, database/, routes.php, src/, tests/.');
+                $io->errLine($io->muted('  Fix: create phpstan.neon with the `paths` to analyse.', true));
+            } elseif ($paths !== null) {
+                $io->line('PHPStan has no phpstan.neon; analysing ' . implode(', ', $paths)
+                    . '. Fix: list `paths` in phpstan.neon to choose them.');
+            }
+            return self::runPhpTool($project, $phpstan, ['analyse', '--no-progress', '--memory-limit=1G', ...($paths ?? [])]);
         }
         $io->line($gates === 0
             ? 'No optional formatter or static analyzer is installed; project contracts passed.'
             : 'Quality contracts passed. PHPStan is not installed; static analysis was skipped.');
         return 0;
+    }
+
+    /**
+     * What `pam lint` passes to PHPStan: null when the project has a PHPStan
+     * config (its `paths` decide), else the directories and files of the PAM
+     * templates that exist. PHPStan without a config and without a path stops
+     * with "At least one path must be specified to analyse".
+     *
+     * @return list<string>|null
+     */
+    public static function phpstanPaths(string $project): ?array
+    {
+        foreach (['phpstan.neon', 'phpstan.neon.dist', 'phpstan.dist.neon'] as $config) {
+            if (is_file(Paths::join($project, $config))) {
+                return null;
+            }
+        }
+        $paths = [];
+        foreach (['app', 'bootstrap', 'database', 'routes.php', 'src', 'tests'] as $path) {
+            if (file_exists(Paths::join($project, $path))) {
+                $paths[] = $path;
+            }
+        }
+        return $paths;
     }
 
     /**
