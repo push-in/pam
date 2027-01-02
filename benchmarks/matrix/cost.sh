@@ -122,6 +122,15 @@ BENCH_DSN="pgsql:host=127.0.0.1;port=$PG_PORT;dbname=bench"
 export BENCH_DSN
 make_upload_body "$WORK/upload.json"
 export BODY_FILE=$UPLOAD_BODY
+# pam under callgrind: the first request of a route can outlast the 30 s hard
+# request deadline (Laravel's first /session took 157 s), and the 504 replaces
+# the worker being profiled. pam-octane reads PAM_REQUEST_TIMEOUT_MS when the
+# app caches its config (setup.sh), so it is set before the install and holds
+# for the cell's other modes too, where no request comes near 30 s.
+if [ "$server" = pam ] && [[ " $COST_MODES " == *" ir "* ]]; then
+    export PAM_REQUEST_TIMEOUT_MS=600000
+    echo "pam: PAM_REQUEST_TIMEOUT_MS=$PAM_REQUEST_TIMEOUT_MS (read by pam-octane)" >>"$env_file"
+fi
 install_app "$app"
 port=$((PORT + 1))
 
@@ -324,6 +333,10 @@ for mode in $COST_MODES; do
                     [ "$n" -gt 0 ] || die "$route: no request answered in window $i (Ir a request of the windows before: $trend; profile of this one in $base.stall.txt) (${COST_DURATION}s, $bad errors); server log: $(tail -n 20 "$run/server.log" 2>/dev/null | tr '\n' ' '); valgrind: $(tail -n 3 "$run".cg/valgrind.*.log 2>/dev/null | tr '\n' ' ')"
                     mapfile -t files <"$WORK/dumps"
                     "$PYTHON" -I "$COST" ir "$n" "$idle" "$t0" "$t1" "${files[@]}" 3>"$WORK/fn.$i" >"$WORK/ir.$i"
+                    # below 0: the idle rate taken after the boot was not idle (a
+                    # request still running), or a profiled process was replaced
+                    awk '$1 == "ir_per_req" && $2 < 0 { exit 1 }' "$WORK/ir.$i" \
+                        || die "$route: window $i gives a negative Ir a request ($(awk '$1 == "ir_per_req" { print $2 }' "$WORK/ir.$i"); idle $idle Ir/s): the idle window after the boot was not idle, or the server replaced a profiled process; server log: $(tail -n 5 "$run/server.log" 2>/dev/null | tr '\n' ' ')"
                     # a profile takes megabytes: what is kept of it is in fn.<i>
                     rm -f "${files[@]}"
                     echo "$n $bad" >"$WORK/n.$i"

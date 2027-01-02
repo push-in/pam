@@ -239,7 +239,12 @@ pam runs under callgrind with `--watchdog-grace 600000 --startup-timeout
 milliseconds (the GC, a tracing JIT compile) into tens of seconds without a
 worker heartbeat, and the master replaced the worker for the hard request
 deadline in the middle of Laravel's `/plaintext` windows. Neither option runs
-code on the request path.
+code on the request path. A cell with `ir` also runs pam with
+`PAM_REQUEST_TIMEOUT_MS=600000`, set before the install because pam-octane
+reads it when Laravel caches its config: under callgrind, Laravel's first
+`/session` request took 157 s, and the 504 at 30 s replaced the profiled worker
+(the window's Ir a request came out below 0, which now stops the cell). No
+request of the `rss` or `syscalls` modes comes near 30 s.
 `VALGRIND_EXTRA` adds valgrind options for every server (for instance
 `--fair-sched=yes`, to rule out valgrind's own thread lock when a window
 answers no request); the `.env` records them.
