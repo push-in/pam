@@ -1837,6 +1837,22 @@ PAM_MB_SETTER(2)
 PAM_MB_SETTER(3)
 #undef PAM_MB_SETTER
 
+/*
+ * PHP 8.6 deprecates mb_regex_encoding(). The calls PAM makes itself, to read
+ * the baseline and to put it back, are not the script's: they run with the
+ * flag cleared, so that they neither print the deprecation before the first
+ * response's headers nor leave it in error_get_last(). No PHP code runs before
+ * the flag is back, so a call from the script still gets its deprecation.
+ * Returns the flag to OR back in.
+ */
+static uint32_t pam_mb_setter_quiet(int index)
+{
+    zend_function *function = pam_mb_setters[index].function;
+    uint32_t deprecated = function->common.fn_flags & ZEND_ACC_DEPRECATED;
+    function->common.fn_flags &= ~ZEND_ACC_DEPRECATED;
+    return deprecated;
+}
+
 static void pam_wrap_mb_setters(void)
 {
     static const zif_handler wrappers[PAM_MB_SETTERS] = {pam_mb_setter_0, pam_mb_setter_1, pam_mb_setter_2, pam_mb_setter_3};
@@ -3926,7 +3942,9 @@ static void pam_state_capture_baseline(void)
     for (int index = 0; index < PAM_MB_SETTERS; index++) {
         ZVAL_UNDEF(&pam_mb_setters[index].baseline);
         if (pam_mb_setters[index].function != NULL) {
+            uint32_t deprecated = pam_mb_setter_quiet(index);
             zend_call_known_function(pam_mb_setters[index].function, NULL, NULL, &pam_mb_setters[index].baseline, 0, NULL, NULL);
+            pam_mb_setters[index].function->common.fn_flags |= deprecated;
         }
     }
 
@@ -4054,6 +4072,7 @@ static bool pam_mb_setter_restore(int index)
     ZVAL_UNDEF(&result);
     ZVAL_COPY_VALUE(&handler, &EG(user_error_handler));
     ZVAL_UNDEF(&EG(user_error_handler));
+    uint32_t deprecated = pam_mb_setter_quiet(index);
     zend_try {
         zend_call_known_function(
             pam_mb_setters[index].function,
@@ -4068,6 +4087,7 @@ static bool pam_mb_setter_restore(int index)
     } zend_catch {
         pam_engine_bailed_out = true;
     } zend_end_try();
+    pam_mb_setters[index].function->common.fn_flags |= deprecated;
     ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
     zval_ptr_dtor(&result);
     pam_mb_set_calls = set_calls;

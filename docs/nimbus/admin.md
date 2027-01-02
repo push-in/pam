@@ -120,7 +120,7 @@ Com um arquivo, o corpo é `multipart/form-data` (o app Vue manda assim quando o
 
 `DELETE` responde 204. `POST .../bulk` recebe `{"action": "delete", "ids": ["3", "7"]}` (até 1.000 ids) e responde `{"message": "2 registros excluídos.", "count": 2}`; sem ids, 422.
 
-`GET .../options/category?q=coz` devolve `{"data": [{"value": "3", "label": "Cozinha"}]}`, no máximo 500, filtrando pelos campos `searchable` do recurso alvo. Com `&record=12`, de um registro que o usuário pode editar, a lista também traz o registro para o qual ele já aponta (veja [Autorização](#autorizacao)).
+`GET .../options/category?q=coz` devolve `{"data": [{"value": "3", "label": "Cozinha"}]}`, no máximo 500, filtrando pelos campos `searchable` da lista do recurso alvo e pelo nome, título, label, e-mail ou slug que o rótulo mostra (só a coluna que o rótulo mostra; se o recurso alvo reescreve `title()`, só os campos da lista). Com `&record=12`, de um registro que o usuário pode editar, a lista também traz o registro para o qual ele já aponta (veja [Autorização](#autorizacao)).
 
 Toda escrita (POST, PUT, PATCH, DELETE) exige o token CSRF da sessão no header `X-CSRF-TOKEN` (o app Vue pega em `meta.csrf`); sem ele a resposta é 419.
 
@@ -301,7 +301,7 @@ Admin::panel($app, '/admin')->resource(OrderAdmin::class)->resource(OrderItem::c
 - Quem não tem `viewAny` na entidade filha não vê a tabela: o campo nem sai no `meta`.
 - O campo nunca entra na lista do pai, no formulário nem no JSON de um registro, e a gravação do pai ignora uma chave com o nome dele.
 
-A busca usa `LIKE` (no Postgres, `ILIKE`) nos campos `searchable`; para tabelas grandes, crie índices nessas colunas ou restrinja a busca a uma coluna indexada.
+A busca usa `LIKE` (no Postgres, `ILIKE`) nos campos `searchable` da lista; para tabelas grandes, crie índices nessas colunas ou restrinja a busca a uma coluna indexada.
 
 ## Ferramentas (`tool()`)
 
@@ -325,7 +325,7 @@ $panel->tool('reports', 'Relatórios', static function (RouteRegistrar $routes):
 ## Autorização
 
 1. Toda rota exige a ability `viewAdmin` no `Gate`, e ela precisa estar definida com `define('viewAdmin', ...)` (ou decidida por um hook `before()`). Sem isso o painel responde 403 a todos, inclusive a tokens com escopo `*`.
-2. Se a entidade tem policy (`$app->gate()->policy(Product::class, ProductPolicy::class)`) ou o Gate define a ability, o painel verifica `viewAny` (menu, lista, registro e opções), `create`, `update` e `delete`. `update` e `delete` são checados contra cada registro, e o resultado vai em `can` de cada item, que a tela usa para mostrar ou esconder os botões. Um campo que só aparece no formulário (`textarea`, `json` ou um campo com `onList(false)`) só vem em `values` nos registros em que o usuário tem `update`: quem só tem `viewAny` vê na lista e no registro apenas as colunas da lista. Sem policy, `viewAdmin` basta. Uma policy sem o método da ability nega.
+2. Se a entidade tem policy (`$app->gate()->policy(Product::class, ProductPolicy::class)`) ou o Gate define a ability, o painel verifica `viewAny` (menu, lista, registro e opções), `create`, `update` e `delete`. `update` e `delete` são checados contra cada registro, e o resultado vai em `can` de cada item, que a tela usa para mostrar ou esconder os botões. Um campo que só aparece no formulário (`textarea`, `json` ou um campo com `onList(false)`) só vem em `values` nos registros em que o usuário tem `update`: quem só tem `viewAny` vê na lista e no registro apenas as colunas da lista. Por isso a busca (`q`) passa só pelas colunas da lista, e o filtro só por uma coluna da lista, por um campo em que o recurso chamou `filterable()` ou por um `belongsTo` pelo qual um `hasMany` do alvo lista os filhos: em qualquer outro campo, o `meta.total` diria o valor, um palpite por vez. Para buscar numa coluna, mostre-a na lista. A busca das opções de um `belongsTo` continua achando o registro pelo nome, título, label, e-mail ou slug que o rótulo da opção já mostra. Sem policy, `viewAdmin` basta. Uma policy sem o método da ability nega.
 3. Um campo `belongsTo` segue as regras da entidade alvo: as opções (`options/{campo}`) e o filtro da lista aceitam só os registros que o `query()` do recurso alvo devolve, e nenhum quando o usuário não tem `viewAny` no alvo. Um id fora disso enviado na gravação é inválido (422). O registro para o qual o item editado já aponta continua aceito, para salvar outro campo não desfazer a relação, e aparece nas opções quando a tela pede `options/{campo}?record={id}` de um registro que o usuário pode editar.
 4. As ações em massa conferem a ability de cada registro selecionado (`delete` para excluir, `update` ou a ability da `AdminAction` para as demais).
 5. Ferramentas: a ability passada em `tool()` (veja acima).

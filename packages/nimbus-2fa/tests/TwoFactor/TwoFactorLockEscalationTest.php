@@ -16,7 +16,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Locks in a row last longer each time, so the lock is not a fresh set of guesses every
- * `$lockSeconds` (CWE-307, push-in/pam-team#840).
+ * `$lockSeconds` (CWE-307).
  */
 #[CoversClass(TwoFactor::class)]
 #[CoversClass(TwoFactorStore::class)]

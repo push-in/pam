@@ -62,7 +62,7 @@ final class TinkerTest extends TestCase
     /** @return iterable<string, array{string, string}> */
     public static function executedCode(): iterable
     {
-        // Board #827: the output of the code was lost, and a statement printed Psy\CodeCleaner\NoReturnValue.
+        // The output of the code was lost, and a statement printed Psy\CodeCleaner\NoReturnValue.
         yield 'echo' => ['echo 6*7;', "42\n"];
         yield 'print_r and its value' => ['print_r([1, 2]);', "Array\n(\n    [0] => 1\n    [1] => 2\n)\ntrue\n"];
         yield 'output, then the value' => ['echo "hi"; 5', "hi\n5\n"];
@@ -150,7 +150,7 @@ final class TinkerTest extends TestCase
     }
 
     /**
-     * Board #813: under PAM's embed SAPI (pcntl and posix, no cli_set_process_title())
+     * Under PAM's embed SAPI (pcntl and posix, no cli_set_process_title())
      * PsySH's forked input loop died before the first prompt. disable_functions gives
      * the cli SAPI the same function table.
      */

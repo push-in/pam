@@ -19,7 +19,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * The document says what the routes do, so that community generators (openapi-typescript,
- * openapi-generator, swift-openapi-generator) produce usable types (push-in/pam-team#541):
+ * openapi-generator, swift-openapi-generator) produce usable types:
  * the real responses validate against the documented schemas.
  */
 #[CoversClass(OpenApiGenerator::class)]

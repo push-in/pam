@@ -128,8 +128,8 @@ final class ArcanoTenancyTest extends TestCase
     /**
      * The path the queue docs recommend: `pam start --task-workers`, whose tick App::handle()
      * answers. Two jobs of different tenants in the same tick both run, each inside its
-     * run(), and B's lazy relation does not resolve to A's order (push-in/pam-team#1097:
-     * the tick ran inside the request scope and every run() threw). Needs pushinbr/nimbus
+     * run(), and B's lazy relation does not resolve to A's order (the
+     * tick used to run inside the request scope, and every run() threw). Needs pushinbr/nimbus
      * 0.8.22; the lowest-versions job skips it until the constraint is raised.
      */
     #[RequiresMethod(Background::class, 'handles')]

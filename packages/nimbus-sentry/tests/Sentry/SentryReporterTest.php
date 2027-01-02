@@ -100,7 +100,7 @@ final class SentryReporterTest extends TestCase
     /**
      * Two requests in flight in one worker: the first suspends its Fiber (as on an
      * Http:: call) after putting its user in the scope, and the second fails in the
-     * meantime (push-in/pam-team#432).
+     * meantime.
      */
     public function testConcurrentRequestsDoNotShareTheScope(): void
     {
@@ -252,7 +252,7 @@ final class SentryReporterTest extends TestCase
      * A request whose code writes the scope from a Fiber of its own (an event
      * loop callback, as Revolt/Amp libraries resume): that write must not reach
      * the requests the worker serves later. Each request runs in its own Fiber,
-     * as in a PAM worker (push-in/pam-team#432, QA).
+     * as in a PAM worker.
      */
     public function testScopeWrittenFromAFiberOfItsOwnDoesNotReachLaterRequests(): void
     {

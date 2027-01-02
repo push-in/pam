@@ -24,7 +24,7 @@ use Sentry\Tracing\TransactionContext;
  * The hub `SentrySdk` hands out while a `SentryReporter` is installed: each
  * request gets its own hub, so what one request puts in the scope (user, tags,
  * breadcrumbs) never reaches another one, even while both are in flight in the
- * same worker (push-in/pam-team#432).
+ * same worker.
  *
  * A PAM worker runs each request in its own Fiber and suspends it on I/O, so
  * "the current request" is the current Fiber. The hub of a request is found by

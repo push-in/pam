@@ -1,6 +1,6 @@
 ### Added
 
-- First release (push-in/pam-team#1039, from push-in/pam#247). `QueueDashboard` registers
+- First release (from push-in/pam#247). `QueueDashboard` registers
   `Nimbus\Jobs\InspectableQueue` instances (`DatabaseJobQueue` from the core, `RedisJobQueue`
   from `pushinbr/nimbus-redis`) and serves counts by state, job lists without payloads, and
   failed-job retry and forget (one, or in bulk up to 1,000 per call; `"all": true` reads the
