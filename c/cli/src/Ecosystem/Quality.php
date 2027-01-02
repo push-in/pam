@@ -42,7 +42,7 @@ final class Quality
         if (is_file($phpstan)) {
             $paths = self::phpstanPaths($project);
             if ($paths === []) {
-                $io->errLine('PHPStan has no phpstan.neon and the project none of app/, bootstrap/, database/, routes.php, tests/.');
+                $io->errLine('PHPStan has no phpstan.neon and the project none of app/, bootstrap/, database/, routes.php, src/, tests/.');
                 $io->errLine($io->muted('  Fix: create phpstan.neon with the `paths` to analyse.', true));
             } elseif ($paths !== null) {
                 $io->line('PHPStan has no phpstan.neon; analysing ' . implode(', ', $paths)
@@ -72,7 +72,7 @@ final class Quality
             }
         }
         $paths = [];
-        foreach (['app', 'bootstrap', 'database', 'routes.php', 'tests'] as $path) {
+        foreach (['app', 'bootstrap', 'database', 'routes.php', 'src', 'tests'] as $path) {
             if (file_exists(Paths::join($project, $path))) {
                 $paths[] = $path;
             }

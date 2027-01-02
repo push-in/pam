@@ -3312,6 +3312,17 @@ def lint_gives_phpstan_the_template_paths_without_a_config(context):
        "no config, no database/: %s %s" % (stdout, stderr))
     ensure("PHPStan has no phpstan.neon; analysing app, bootstrap, routes.php, tests." in stdout, stdout)
 
+    # the native, native-ui and desktop templates keep the app in src/
+    native = _phpstan_project(context, "lint-phpstan-native", {"src/Screens/Home.php": "<?php\n",
+                                                               "tests/ExampleTest.php": "<?php\n"})
+    code, stdout, stderr, arguments = _phpstan_lint(native)
+    eq((code, arguments), (0, options + ["src", "tests"]), "native layout: %s %s" % (stdout, stderr))
+    ensure("PHPStan has no phpstan.neon; analysing src, tests." in stdout, stdout)
+    with open(os.path.join(native, "src/broken.php"), "w") as handle:
+        handle.write("<?php\nmissing_function();\n")
+    code, stdout, _, _ = _phpstan_lint(native)
+    eq(code, 1, "error in src/: %s" % stdout)
+
     # an error PHPStan reports still fails the gate
     with open(os.path.join(root, "app/broken.php"), "w") as handle:
         handle.write("<?php\nmissing_function();\n")

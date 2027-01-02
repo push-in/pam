@@ -78,8 +78,8 @@ When PHPStan is installed (`vendor/bin/phpstan`), `pam lint` runs it after the
 formatter and `composer validate`. With a `phpstan.neon`, `phpstan.neon.dist`
 or `phpstan.dist.neon`, the config alone decides what is analysed. Without
 one, `pam lint` passes the template paths that exist (`app`, `bootstrap`,
-`database`, `routes.php` and `tests`) at PHPStan's default level and prints
-which; list `paths` in `phpstan.neon` to choose them.
+`database`, `routes.php`, `src` and `tests`) at PHPStan's default level and
+prints which; list `paths` in `phpstan.neon` to choose them.
 
 `pam test` runs the `test` script of `composer.json` when the project declares
 one, the convention of `composer test`. With runner arguments (`pam test
