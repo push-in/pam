@@ -200,8 +200,8 @@ def report(working_dir: str, result: AuditResult, warn: bool, out=None, summary_
         )
     elif working_dir in WARN_FIXTURES:
         lines.append(
-            "CI-only fixture: **fails** outside a pull request. Open (or update) a pam-team card "
-            "with `tipo:security`, `area:core` and the advisory ID; the bump goes in the next release train."
+            "CI-only fixture: **fails** outside a pull request. Open (or update) a core security issue "
+            "with the advisory ID; the bump goes in the next release train."
         )
     else:
         lines.append("**Fails**: this lock is not a CI-only fixture.")

@@ -639,7 +639,7 @@ static void dispatch(ws_conn *c, int kind, const char *payload, size_t length)
 static void dispatch_now(const char *socket_id, size_t id_length, int kind, const char *payload, size_t length)
 {
     if (pamc_request_engine_failed()) {
-        return; /* the engine is unusable (push-in/pam-team#361, #338): the drain closes the socket */
+        return; /* the engine is unusable: the drain closes the socket */
     }
     if (pamc_request_retiring()) {
         /* PHP retired this worker: the state an unhandled exception left

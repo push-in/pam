@@ -117,6 +117,7 @@ jobs:
         run: |
           scripts/build-c.sh
           make -C c -j"$(nproc)" asan
+          scripts/check-sanitizer-objects.sh c/build-asan
           make -C c -j"$(nproc)" probe
       - name: Fuzz ${{ matrix.target }}
         run: |
@@ -178,6 +179,7 @@ jobs:
         run: |
           scripts/build-c.sh
           make -C c -j"$(nproc)" asan
+          scripts/check-sanitizer-objects.sh c/build-asan
           make -C c -j"$(nproc)" probe
       - name: Regressions, abuse and TLS abuse under ASan + UBSan
         env:
@@ -224,6 +226,7 @@ jobs:
         run: |
           scripts/build-c.sh
           make -C c -j"$(nproc)" asan
+          scripts/check-sanitizer-objects.sh c/build-asan
           make -C c -j"$(nproc)" probe
       - name: Native shutdown smoke under Valgrind
         run: |

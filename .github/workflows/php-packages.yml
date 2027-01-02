@@ -206,7 +206,7 @@ jobs:
     # The package job offers the siblings of the same commit. Here each nimbus-* runs its
     # tests against the lowest published pushinbr/* versions its constraints accept (the
     # core included), from Packagist: a package that uses a new core API while still
-    # accepting an older core fails here (push-in/pam-team#1062). A floor that is not
+    # accepting an older core fails here. A floor that is not
     # published yet (the constraint points at the next release) passes with a notice.
     name: ${{ matrix.package }} (lowest pushinbr/*)
     runs-on: ubuntu-24.04

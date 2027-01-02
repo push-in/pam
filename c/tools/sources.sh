@@ -18,10 +18,9 @@ sha256_of() {
 # cached (from the first URL that serves it), and only if it matches SHA256
 # (a cached file too). A mismatch is an error, never a warning: the file
 # stays for inspection, to be removed by hand.
-# Each URL gets a retry window of minutes, as in runtime-builder/ios/build.sh
-# (push-in/pam-team#370): `curl --retry 3` alone does not retry a refused
+# Each URL gets a retry window of minutes, as in runtime-builder/ios/build.sh: `curl --retry 3` alone does not retry a refused
 # connection, and a 75 ms outage of www.openldap.org failed a build of the
-# release targets (push-in/pam-team#1063). A URL with a fallback after it
+# release targets. A URL with a fallback after it
 # retries refused connections, DNS failures, timeouts and 408/429/5xx for the
 # whole window, but moves on at once on any other error (a 404 when Ubuntu's
 # pool drops a superseded revision); the last URL retries every error.

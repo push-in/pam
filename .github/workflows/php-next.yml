@@ -1,6 +1,6 @@
 name: PHP next
 
-# Board #54: the C core against the next PHP series. Informational, so it is
+# The C core against the next PHP series. Informational, so it is
 # kept out of pull requests; a red run here is triaged by the team.
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   php-next:
-    # Board #54: the C core against the next PHP series (Embed SDK from
+    # The C core against the next PHP series (Embed SDK from
     # packages.sury.org, 8.6.1 since 2026-12-17), with the build, lint, unit,
     # e2e and contract steps of the test job. Informational: the shipped
     # runtime stays on runtime/catalog.json's default (8.5) until a separate

@@ -16,7 +16,7 @@ if (!class_exists(Client::class)) {
 
 /**
  * `Client::request(..., connectTo: [...])`: the request goes to the given IP addresses instead of
- * the ones DNS gives for the URL host, while TLS, SNI and Host keep the URL host (board #447).
+ * the ones DNS gives for the URL host, while TLS, SNI and Host keep the URL host.
  */
 final class HttpClientConnectToTest extends TestCase
 {

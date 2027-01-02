@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build libgd and its AVIF codecs from pinned sources, without HEIF, for the
-# Linux runtime of `pam` (ADR 0014; card #385).
+# Linux runtime of `pam` (ADR 0014).
 #
 #   c/tools/build-gd.sh fetch            download and check the sources only
 #   c/tools/build-gd.sh static <prefix>  libgd.a + headers, libavif.so.16
@@ -21,7 +21,7 @@
 #   - libavif.so.16: libavif with dav1d (decoder) and libaom (encoder only),
 #     both static and PIC inside it; it needs only libc and libm. No libyuv:
 #     libavif converts RGB/YUV itself.
-#   - Without TIFF nor libimagequant (card #566): both pull GPL code into the
+#   - Without TIFF nor libimagequant: both pull GPL code into the
 #     Apache-2.0 archive (libtiff brings jbigkit, GPL-2.0+; libimagequant is
 #     GPL-3.0+). PHP has no TIFF function, and imagetruecolortopalette() uses
 #     libgd's own quantizer instead; the exported symbols do not change

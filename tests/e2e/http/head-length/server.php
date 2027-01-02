@@ -8,7 +8,7 @@ use Pam\Http\Server;
 
 $port = (int) (getenv('PAM_PORT') ?: 3000);
 
-// HEAD and Content-Length (RFC 9110 8.6, push-in/pam-team#63): a HEAD
+// HEAD and Content-Length (RFC 9110 8.6): a HEAD
 // response carries the GET body's size or no Content-Length at all.
 Server::create(static function (Request $request, Response $response): Response {
     $head = $request->method === 'HEAD';

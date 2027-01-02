@@ -27,7 +27,7 @@ namespace Pam\Http {
                 return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_decode(), whose frame
-                // would carry the body in the trace arguments (#848).
+                // would carry the body in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
         }
@@ -343,7 +343,7 @@ namespace Pam\Http {
          * or $headers[] = '…' appended to a keyed array, which takes the next free int index) or a
          * numeric name such as '123' (PHP stores it as an int). The two cannot be told apart, and a
          * line sent as "124: Authorization: …" would escape the cross-host redirect check, so every
-         * int key is refused before anything reaches the network (board #816).
+         * int key is refused before anything reaches the network.
          *
          * @param array<array-key, mixed> $headers
          */

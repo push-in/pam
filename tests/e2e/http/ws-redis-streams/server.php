@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /*
  * Two workers (`pam start --workers 2`) share WebSocket events through
- * Pam\WS\RedisStreamsAdapter without the phpredis extension (board #991): the
+ * Pam\WS\RedisStreamsAdapter without the phpredis extension: the
  * official builds do not have it, so the adapter talks through the runtime's
  * own RESP client. The Redis server is redis_stub.py, started once for the
  * case by whichever process boots the application first.

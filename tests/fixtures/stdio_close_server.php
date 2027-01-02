@@ -6,7 +6,7 @@ use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Http\Server;
 
-// Board #418: a script's fclose(STDOUT) closes fd 1, like php-cli. The server it then
+// A script's fclose(STDOUT) closes fd 1, like php-cli. The server it then
 // starts gets /dev/null there, and a handler's fclose(STDOUT) leaves the worker's fd 1 alone.
 if (getenv('PAM_TEST_CLOSE_AT_BOOT') === '1') {
     fclose(STDOUT);

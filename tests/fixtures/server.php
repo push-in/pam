@@ -202,7 +202,7 @@ $app->get('/block-retrying', static function (Request $request, Response $respon
 });
 $app->get('/exit-in-request', static function (Request $request, Response $response): Response {
     // Leaves through exit(): the finally never runs, so what the request set
-    // up stays in the engine (push-in/pam-team#361).
+    // up stays in the engine.
     $GLOBALS['pam_test_in_flight'] = 'exit-in-request';
     try {
         exit(0);
@@ -212,7 +212,7 @@ $app->get('/exit-in-request', static function (Request $request, Response $respo
 });
 $app->get('/exit-on-cancel', static function (Request $request, Response $response): Response {
     // Waits until its client leaves; the cancellation's cleanup leaves through
-    // exit() (push-in/pam-team#361). The marker files tell the test where it is.
+    // exit(). The marker files tell the test where it is.
     $marker = (string) getenv('PAM_TEST_CANCEL_MARKER');
     $GLOBALS['pam_test_in_flight'] = 'exit-on-cancel';
     if ($marker !== '') {
@@ -293,7 +293,7 @@ $app->get('/native-cleanup', static function (Request $request, Response $respon
 });
 // Per-request state cleared at the end of a finally whose first step is slow
 // native I/O (a log flush over the network, a session write): a timeout in
-// that call must not hand the state to the next client (push-in/pam-team#338).
+// that call must not hand the state to the next client.
 final class RequestOwner
 {
     public static ?string $owner = null;
@@ -582,7 +582,7 @@ $ws->on('connection', static function (Socket $socket) use ($ws): void {
         }
     });
 
-    // Leaves through exit() (push-in/pam-team#361): its finally never runs.
+    // Leaves through exit(): its finally never runs.
     $socket->on('exit_now', static function (): void {
         $GLOBALS['pam_test_in_flight'] = 'exit-in-websocket';
         try {

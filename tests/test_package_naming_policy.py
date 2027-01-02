@@ -60,7 +60,7 @@ class PackageNamingPolicyTest(unittest.TestCase):
 
     def test_the_repository_names_no_domain_the_project_does_not_own(self) -> None:
         # The problem types of Nimbus and the $id of the JSON Schemas pointed at
-        # a .dev domain the project never registered (push-in/pam-team#66):
+        # a .dev domain the project never registered:
         # whoever registered it would control what every error response and
         # every schema validator links to. Only the changelogs keep the old
         # name, as history.

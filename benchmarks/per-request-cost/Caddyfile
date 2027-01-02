@@ -4,7 +4,7 @@
 # `match *` (FrankenPHP's documented setup for an app that is only a worker):
 # every request goes to it without a file lookup. A global `worker` block with
 # `try_files worker-frankenphp.php` instead costs 16 more syscalls and 23-33%
-# more CPU per request (push-in/pam-team#1252).
+# more CPU per request.
 {
 	admin off
 	auto_https off

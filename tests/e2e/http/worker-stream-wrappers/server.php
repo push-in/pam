@@ -6,7 +6,7 @@ use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Http\Server;
 
-// Stream wrappers and filters a request registers (push-in/pam-team#1242).
+// Stream wrappers and filters a request registers.
 // Libraries register theirs once per process, behind a static flag, the first
 // time they need it (laravel/serializable-closure's ClosureStream): the scheme
 // must still be there in the worker's later requests. A scheme the worker has

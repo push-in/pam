@@ -1,4 +1,4 @@
-"""Two workers share WebSocket events through Redis Streams (board #991).
+"""Two workers share WebSocket events through Redis Streams.
 
 Pam\\WS\\RedisStreamsAdapter runs without the phpredis extension, through the
 runtime's RESP client: an HTTP emit on either worker reaches the sockets of

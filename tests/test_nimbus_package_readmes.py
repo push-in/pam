@@ -92,7 +92,7 @@ class NimbusPackageReadmesTest(unittest.TestCase):
 
     def test_start_here_snippets_import_every_class_they_use(self) -> None:
         # A copied "Start here" whose class has no `use` dies at boot with
-        # `Class "DebugPanel" not found` in every worker (push-in/pam-team#705).
+        # `Class "DebugPanel" not found` in every worker.
         for manifest_path in PACKAGES:
             readme = (manifest_path.parent / "README.md").read_text(encoding="utf-8")
             snippets = "\n".join(php_blocks(section(readme, "Start here")))

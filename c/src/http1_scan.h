@@ -9,8 +9,7 @@
  * instead of a memmem() call (~550 instructions each with a 2- or 4-byte
  * needle), a table instead of a strchr() per name byte, the name checked and
  * lowered in one pass, and field values checked eight bytes at a time. With
- * 20 headers, 134.0k -> 115.2k instructions per request (push-in/pam-team#1252,
- * #1260), then 113.3k -> 106.2k (#1279).
+ * 20 headers, 134.0k -> 115.2k instructions per request, then 113.3k -> 106.2k.
  */
 #ifndef PAMC_HTTP1_SCAN_H
 #define PAMC_HTTP1_SCAN_H

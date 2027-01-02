@@ -24,7 +24,7 @@
 #   PCRE2_PREFIX=dir  ship dir/lib/libpcre2-8.so.0 (built by
 #                   c/tools/build-pcre2.sh shared, the static engine's pinned
 #                   PCRE2) instead of the distribution's, which can lag a
-#                   security release (card #348); the released aarch64 bundle
+#                   security release; the released aarch64 bundle
 #                   does
 #
 # Provenance (#354): every file copied in (libphp, the extensions, each of
@@ -258,13 +258,13 @@ if test -n "${gd_prefix}"; then
         }
     done
 fi
-# THIRD-PARTY-NOTICES (scripts/third-party-notices.sh, card #533): each
+# THIRD-PARTY-NOTICES (scripts/third-party-notices.sh): each
 # bundled library with the distribution package it came from, libphp.so and
 # the extensions with theirs, the source-built libgd, and the C core's
 # vendored code. A library no line of c/tools/third-party.tsv claims stops
-# the build. One unpacked outside dpkg (setup-php's PCRE2, card #354) has no
+# the build. One unpacked outside dpkg (setup-php's PCRE2) has no
 # package to name its version, so its section says so. The GPL components of
-# earlier releases close the file (card #566).
+# earlier releases close the file.
 owner_deb() {
     owner_package=$(dpkg -S "$(readlink -f "$1")" 2>/dev/null | head -n 1 | cut -d: -f1)
     if test -n "${owner_package}"; then

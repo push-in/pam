@@ -5,7 +5,7 @@
 # scripts/nimbus-package-test.sh and the package job of php-packages.yml always offer
 # the siblings of the same commit, so a package that starts using a new core API while
 # its constraint still accepts an older core passes there and breaks for whoever runs
-# `pam composer update <package>` without -W (push-in/pam-team#1062).
+# `pam composer update <package>` without -W.
 #
 # Usage: .github/php-packages/nimbus-package-lowest.sh <package directory> [phpunit args...]
 #

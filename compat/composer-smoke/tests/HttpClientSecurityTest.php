@@ -34,7 +34,7 @@ final class HttpClientSecurityTest extends TestCase
 
     public function testNumericResponseHeaderNamesAreRead(): void
     {
-        // "123" is a valid token, but PHP stores the key as an int (board #674).
+        // "123" is a valid token, but PHP stores the key as an int.
         $server = <<<'PHP'
             $socket = stream_socket_server('tcp://127.0.0.1:0', $code, $message);
             fwrite(STDOUT, stream_socket_get_name($socket, false) . "\n");
@@ -67,7 +67,7 @@ final class HttpClientSecurityTest extends TestCase
     public function testCurlStyleHeaderLinesAreRejectedBeforeConnecting(): void
     {
         // Sent as "0: Authorization: …" (or "124: …" after a numeric name), the secret would
-        // survive a cross-host redirect (board #816).
+        // survive a cross-host redirect.
         $appended = ['Accept' => 'text/plain'];
         $appended[] = 'Authorization: Bearer t';
         $afterNumeric = ['123' => 'x'];
@@ -154,7 +154,7 @@ final class HttpClientSecurityTest extends TestCase
 
     public function testRedirectToAnotherOriginDropsEveryCredential(): void
     {
-        // board #839: another host, or the same host on another port, is another origin.
+        // Another host, or the same host on another port, is another origin.
         $credentials = [
             'AUTHORIZATION' => 'Bearer secret-a',
             'cookie' => 'sid=secret-c',
@@ -188,7 +188,7 @@ final class HttpClientSecurityTest extends TestCase
     public function testSameOriginRedirectKeepsCredentialsAndDropsTheDiscardedBodyHeaders(): void
     {
         // A 303 to the same origin: still the caller's server, so the credentials stay; the POST
-        // becomes a GET without a body, so the headers that described the body go (board #839).
+        // becomes a GET without a body, so the headers that described the body go.
         $processes = [];
         try {
             $address = $this->startServer(self::SERVER, ['127.0.0.1', 'redirect 303 http://127.0.0.1:{port}/landing', 'echo'], $processes);
@@ -212,7 +212,7 @@ final class HttpClientSecurityTest extends TestCase
     public function testHttpsToHttpDowngradeOnTheSamePortDropsCredentials(): void
     {
         // Only the scheme changes: one server answers TLS on its first connection with a 302 to
-        // http:// on its own host and port, then echoes the plain request (board #839).
+        // http:// on its own host and port, then echoes the plain request.
         $directory = sys_get_temp_dir() . '/pam-839-' . bin2hex(random_bytes(4));
         mkdir($directory);
         $certificate = $directory . '/server.pem';

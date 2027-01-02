@@ -1,4 +1,4 @@
-# Process state a request changes ends with it (push-in/pam-team#1241).
+# Process state a request changes ends with it.
 GET /show
 status 200
 body {"boot":true,"handler":true}

@@ -77,12 +77,12 @@ fi
 # minutes, then from each fallback in turn, and keeps it only with its pinned
 # SHA-256. A runner's DNS can drop for a minute: on 2026-12-09, www.php.net and
 # github.com did not resolve twice in one hour, and `curl --retry 3` gave up
-# after 7 s (push-in/pam-team#370). A fallback is a second host for the same
+# after 7 s. A fallback is a second host for the same
 # file: a SHA-256 mismatch stops the build and never moves on to another URL.
 # A URL with a fallback after it retries refused connections, DNS failures,
 # timeouts and 408/429/5xx for the whole window, and moves on at once on any
-# other error (a 404); the last URL retries every error (push-in/pam-team#1063,
-# as in c/tools/sources.sh).
+# other error (a 404); the last URL retries every error (as in
+# c/tools/sources.sh).
 # PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window in tests.
 fetch() {
     local url=$1 sha256=$2 file=$3 source retry_on
@@ -257,7 +257,7 @@ write_tvos_compat_header() {
 # by SHA-256), not the pcre2lib copy inside php-src: PHP releases lag PCRE2's
 # security releases (PHP 8.5.14 and 8.4.29 still bundle 10.44; 10.45 to 10.50
 # fix out-of-bounds writes that preg_* reaches with a pattern from the app's
-# input, card #862). The same static build as the Android runtime's: 8-bit,
+# input). The same static build as the Android runtime's: 8-bit,
 # Unicode, no JIT, hidden symbols.
 pcre2_pin=$(sed -n 's/^PCRE2_VERSION=//p' "${pam_root}/c/tools/build-static-php.sh")
 

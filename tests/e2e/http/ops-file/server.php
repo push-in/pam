@@ -35,7 +35,7 @@ Server::create(static function (Request $request, Response $response): Response 
                 ]);
             })(),
             '/keeps-mode' => (static function () use ($response, $directory): Response {
-                // rename() swaps the inode: the replaced file keeps its permission bits (board #652).
+                // rename() swaps the inode: the replaced file keeps its permission bits.
                 mkdir($directory);
                 $modes = [];
                 foreach (['secret' => 0600, 'group' => 0640, 'setuid' => 04755] as $name => $mode) {
@@ -63,7 +63,7 @@ Server::create(static function (Request $request, Response $response): Response 
             '/write-missing' => $response->json(['bytes' => File::write('/nonexistent-pam-e2e/file.txt', 'x', atomic: false)]),
             '/write-missing-atomic' => $response->json(['bytes' => File::write('/nonexistent-pam-e2e/file.txt', 'x')]),
             '/read-directory' => $response->json(['data' => File::read('/')]),
-            // The same exception class as the blocking fallback (board #944,
+            // The same exception class as the blocking fallback (see
             // cases/script-file-fallback).
             '/failure-classes' => $response->json(array_map(static function (\Closure $operation): string {
                 try {

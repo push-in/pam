@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 // Outside a request File::read()/write() take the blocking fallback. It must
-// fail like the native operation (board #944): a RuntimeException, never an
+// fail like the native operation: a RuntimeException, never an
 // empty string for a directory, and no notice or warning on the way.
 use Pam\Filesystem\File;
 
