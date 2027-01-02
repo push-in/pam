@@ -2032,6 +2032,7 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
                            pamc_request **handle)
 {
     *handle = NULL;
+    pamc_server_activity();
     pamc_request *r = calloc(1, sizeof *r);
     if (r == NULL) {
         responder->fail(transport, 503, "server is out of memory");

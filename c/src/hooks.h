@@ -114,6 +114,12 @@ void pamc_hook_request_finished(void);
  * applied here, outside PHP.
  */
 void pamc_hook_after_php(void);
+/*
+ * The worker has no connection and no request and parks its loop until the
+ * next one (idle true, Linux only), or becomes busy again (idle false):
+ * periodic module work (samplers) stops while idle.
+ */
+void pamc_hook_idle(bool idle);
 
 /* ---- module registry ---- */
 
@@ -145,6 +151,8 @@ typedef struct pamc_module {
     void (*drain)(void);
     /* PHP returned from an HTTP dispatch, resume or cancel (pamc_hook_after_php) */
     void (*after_php)(void);
+    /* pamc_hook_idle: the worker parks (true) or is busy again (false) */
+    void (*idle)(bool idle);
 } pamc_module;
 
 void pamc_module_register(const pamc_module *module);

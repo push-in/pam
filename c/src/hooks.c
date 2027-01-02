@@ -121,3 +121,8 @@ void pamc_hook_after_php(void)
 {
     EACH(after_php) M->after_php();
 }
+
+void pamc_hook_idle(bool idle)
+{
+    EACH(idle) M->idle(idle);
+}

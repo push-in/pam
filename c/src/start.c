@@ -1473,7 +1473,7 @@ static void pump(uint64_t timeout_ms)
         poll_set[count] = (struct pollfd){.fd = ticker.fd, .events = events};
         poll_owner[count++] = &ticker;
     }
-    int ready = poll(poll_set, (nfds_t) count, (int) (timeout_ms > 1000 ? 1000 : timeout_ms));
+    int ready = poll(poll_set, (nfds_t) count, (int) (timeout_ms > 60000 ? 60000 : timeout_ms));
     if (ready <= 0) {
         return;
     }
@@ -2086,6 +2086,53 @@ static bool replacement_published(const worker *r, size_t index)
            || pamc_cluster_epoch_ms() - r->ready_at_millis >= REPLACEMENT_RECORD_WAIT_MS;
 }
 
+/*
+ * How long the main loop may wait for an event (a signal, SIGCHLD, a worker
+ * or zygote message, the ticker socket) before the next supervise() pass.
+ * While a worker boots, recycles, retires or restarts, and while the admin
+ * plane's health snapshot is refreshed, supervise() runs every 100 ms as in
+ * cluster.rs. Otherwise the only deadlines are the ticker's next tick and the
+ * watchdog of each worker: a busy one (heartbeat > 0) is due at heartbeat +
+ * its hard deadline, and an idle one (heartbeat 0) can be due no sooner than
+ * a hard deadline from now, so an idle cluster wakes the master about once
+ * per request timeout instead of 10 times a second.
+ */
+static uint64_t supervision_wait(void)
+{
+    if (pamc_control_admin_address() != NULL) {
+        return 100;
+    }
+    for (size_t i = 0; i < MAX_ZYGOTES; i++) {
+        if (zygotes[i].used && &zygotes[i] != current_zygote && &zygotes[i] != staged_zygote) {
+            return 100; /* an old zygote still to collect */
+        }
+    }
+    uint64_t now = now_ms();
+    uint64_t due = UINT64_MAX;
+    if (ticker.enabled) {
+        due = ticker.next_tick;
+    }
+    for (size_t i = 0; i < worker_capacity; i++) {
+        const worker *w = &workers[i];
+        if (w->list == W_FREE) {
+            continue;
+        }
+        if (w->list != W_ACTIVE || w->exited || !w->ready || w->recycle || w->watchdog_fired) {
+            return 100;
+        }
+        uint64_t heartbeat = atomic_load_explicit(&slots[i].heartbeat_ms, memory_order_relaxed);
+        uint64_t timeout = atomic_load_explicit(&slots[i].timeout_ms, memory_order_relaxed);
+        if (timeout == 0) {
+            continue;
+        }
+        uint64_t at = (heartbeat > 0 ? heartbeat : now) + timeout + opts.watchdog_grace_ms + WORKER_SELF_TIMEOUT_ALLOWANCE_MS;
+        if (at < due) {
+            due = at;
+        }
+    }
+    return due == UINT64_MAX ? 60000 : due > now ? due - now : 0;
+}
+
 /* The supervision pass (the 100 ms `checks` branch of cluster.rs). */
 static bool supervise(void)
 {
@@ -2689,7 +2736,7 @@ static int run_master(void)
 
     uint64_t next_health_ms = pamc_cluster_monotonic_ms() + 100;
     while (!stop_requested) {
-        pump(100);
+        pump(supervision_wait());
         if (stop_requested) {
             break;
         }

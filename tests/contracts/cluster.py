@@ -39,7 +39,7 @@ REFUSED = "not available in the C core"
 
 class ClusterProcess:
     def __init__(self, context, max_requests, workers, request_timeout_ms=None, failed_generation=None,
-                 environment=None, extra=None, pass_fds=(), script=None):
+                 environment=None, extra=None, pass_fds=(), script=None, admin=True):
         require_vendor()
         self.context = context
         self.workers = workers
@@ -58,6 +58,12 @@ class ClusterProcess:
             env["PAM_TEST_FAIL_GENERATION"] = str(failed_generation)
         env.update(environment or {})
         base = [lib.BIN, "start", script or fixture("server.php")] + arguments
+        if not admin:
+            self.admin = False
+            self.proc = Proc(base, env=env, log_name="cluster", pass_fds=pass_fds)
+            context.defer(self.proc.cleanup)
+            self.wait_for_workers(workers)
+            return
         self.proc = Proc(base + ["--admin-address", "127.0.0.1:%d" % self.admin_port], env=env, log_name="cluster",
                          pass_fds=pass_fds)
         context.defer(self.proc.cleanup)
@@ -248,6 +254,85 @@ def watchdog_replaces_a_worker_stuck_inside_php(context):
             return
         time.sleep(0.02)
     raise AssertionError("watchdog did not replace the stuck worker (workers %r -> %r)" % (original, cluster.children()))
+
+
+@test
+def watchdog_replaces_a_worker_stuck_in_a_websocket_handler(context):
+    import base64
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=100)
+    original = cluster.children()
+    eq(len(original), 1, "workers %r" % original)
+    stream = socket.create_connection(("127.0.0.1", cluster.port), timeout=5)
+    context.defer(stream.close)
+    key = base64.b64encode(os.urandom(16)).decode()
+    stream.sendall((
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (cluster.port, key)
+    ).encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = stream.recv(4096)
+        ensure(chunk, "websocket upgrade closed: %r" % head)
+        head += chunk
+    ensure(head.startswith(b"HTTP/1.1 101"), "upgrade: %r" % head[:80])
+    # only the upgraded socket is left: an idle worker parks its tick and
+    # heartbeat, and the event must bring them back before PHP runs
+    time.sleep(0.3)
+    payload = b'{"event":"spin","data":{}}'
+    mask = os.urandom(4)
+    stream.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        current = cluster.children()
+        if len(current) == 1 and current.isdisjoint(original):
+            ok, response = cluster.request()
+            ensure(ok, "GET /ping from the new worker: %s" % short(response))
+            cluster.stop()
+            return
+        time.sleep(0.05)
+    raise AssertionError("watchdog did not replace the worker stuck in a WebSocket handler (workers %r -> %r)"
+                         % (original, cluster.children()))
+
+
+def context_switches(pid):
+    """Voluntary and involuntary context switches of every thread of pid."""
+    total = 0
+    for thread in os.listdir("/proc/%d/task" % pid):
+        try:
+            with open("/proc/%d/task/%s/status" % (pid, thread)) as handle:
+                for line in handle:
+                    if line.startswith(("voluntary_ctxt_switches:", "nonvoluntary_ctxt_switches:")):
+                        total += int(line.split()[1])
+        except FileNotFoundError:
+            pass  # a thread that just exited
+    return total
+
+
+@test
+def an_idle_cluster_sleeps_until_a_connection_or_a_signal(context):
+    if not sys.platform.startswith("linux"):
+        raise lib.Skip("macOS keeps the 50 ms tick for its accept balancing")
+    # without the admin plane, whose health snapshot the master refreshes
+    # every 100 ms
+    cluster = ClusterProcess(context, 1000, 1, admin=False)
+    (worker,) = cluster.children()
+    ok, response = cluster.request()
+    ensure(ok, "GET /ping: %s" % short(response))
+    time.sleep(0.3)  # the connection closed: the next tick parks
+    master = cluster.proc.pid
+    before = context_switches(worker), context_switches(master)
+    time.sleep(2)
+    woken = context_switches(worker) - before[0], context_switches(master) - before[1]
+    # the worker's tick woke it 40 times in 2 s and the master's poll 20
+    # times; the request watchdog thread sleeps for the request timeout, and
+    # the master for the watchdog deadline (30 s and more)
+    ensure(woken[0] <= 2, "an idle worker woke up %d times in 2 s" % woken[0])
+    ensure(woken[1] <= 2, "the master of an idle cluster woke up %d times in 2 s" % woken[1])
+    ok, response = cluster.request()
+    ensure(ok, "GET /ping after the idle period: %s" % short(response))
+    # SIGTERM to the parked worker: it drains and exits at once, not at its
+    # next tick
+    cluster.stop()
 
 
 ISOLATION_PROBE = """<?php

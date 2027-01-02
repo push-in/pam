@@ -365,6 +365,7 @@ void edge_metrics_route(const char *method, size_t method_length, const char *ro
 char *edge_metrics_render(size_t *length, long active_requests);
 void edge_metrics_start(void);
 void edge_metrics_stop(void);
+void edge_metrics_idle(bool idle);
 void edge_access_log(const char *method, size_t method_length, const char *target, size_t target_length, int status,
                      uint64_t duration_us, const char *request_id, const char *traceparent);
 /* What the access log keeps of a target's query string (accessLogRedactQuery). */

@@ -45,6 +45,16 @@ static pamc_timer tick_timer;
 static pamc_timer accept_timer; /* re-arms the listener after EMFILE & co. */
 static bool accept_paused;      /* maxConnections reached: new connections wait in the kernel queue */
 static uint64_t drain_deadline;
+/*
+ * An idle worker (no connection, no request, no drain) parks its 50 ms tick
+ * and sleeps in the loop until something happens: a connection or a request
+ * (pamc_server_activity), or a signal or drain request, which write to
+ * wake_pipe. macOS keeps the tick: its accept balancing reads the heartbeat
+ * of idle siblings (prefork.c).
+ */
+static bool tick_parked;
+static int wake_pipe[2] = {-1, -1};
+static pamc_watch wake_watch;
 unsigned pamc_worker_index;
 unsigned pamc_worker_count;
 
@@ -289,6 +299,7 @@ static void serve_accepted(int fd, const struct sockaddr *address, unsigned addr
 {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    pamc_server_activity();
     if (!pamc_hook_accept(fd, address, (socklen_t) address_length)
         && !pamc_http1_accept(fd, address, (socklen_t) address_length, NULL, NULL, "http")) {
         close(fd);
@@ -393,10 +404,24 @@ void pamc_server_connection_closed(void)
     balance_publish(pamc_http1_connections() + pamc_hook_connections());
 }
 
+/* Async-signal-safe: runs in on_signal and on helper threads. */
+static void wake_loop(void)
+{
+    int fd = wake_pipe[1];
+    if (fd >= 0) {
+        int saved = errno;
+        char byte = 1;
+        ssize_t ignored = write(fd, &byte, 1); /* full pipe: a wakeup is already pending */
+        (void) ignored;
+        errno = saved;
+    }
+}
+
 static void on_signal(int number)
 {
     (void) number;
     signals_received++;
+    wake_loop();
 }
 
 static void begin_drain(void)
@@ -438,6 +463,7 @@ void pamc_server_worker_retired(void)
 void pamc_server_request_drain(void)
 {
     atomic_store(&drain_requested, 1);
+    wake_loop();
 }
 
 /*
@@ -450,7 +476,7 @@ void pamc_server_request_drain(void)
  */
 #define TRIM_FREED_BYTES (4u << 20)
 
-static void trim_after_burst(void)
+static void trim_after_burst(bool now)
 {
     static size_t high_water;
     static size_t freed;
@@ -459,7 +485,7 @@ static void trim_after_burst(void)
     if (open > high_water) {
         high_water = open;
     }
-    if (++ticks < 20) {
+    if (++ticks < 20 && !now) {
         return;
     }
     ticks = 0;
@@ -471,14 +497,25 @@ static void trim_after_burst(void)
     }
 }
 
-/* Every 50 ms: signals, engine failure, drain progress and heap trimming. */
+static bool worker_idle(void)
+{
+#ifdef __APPLE__
+    return false;
+#else
+    return wake_watch.registered && drain_deadline == 0 && signals_received == 0 && !atomic_load(&drain_requested) && !pamc_request_engine_failed()
+           && pamc_request_live() == 0 && pamc_http1_connections() + pamc_hook_connections() == 0;
+#endif
+}
+
+/* Every 50 ms while the worker is busy: signals, engine failure, drain
+ * progress and heap trimming. */
 static void on_tick(pamc_timer *timer)
 {
     pamc_cluster_heartbeat();
 #ifdef __APPLE__
     (void) pamc_cluster_accept_turn((unsigned) balance_load(pamc_http1_connections() + pamc_hook_connections()));
 #endif
-    trim_after_burst();
+    trim_after_burst(false);
     pamc_server_connection_closed(); /* connections of the hook transports */
     if (signals_received >= 2) {
         stop_loop = 1;
@@ -493,8 +530,43 @@ static void on_tick(pamc_timer *timer)
         stop_loop = 1;
         return;
     }
+    if (worker_idle()) {
+        /* the burst is over: trim now, as the tick will not come back */
+        trim_after_burst(true);
+        /* an idle loop is not stuck: the master's watchdog skips it */
+        pamc_cluster_heartbeat_idle();
+        tick_parked = true;
+        pamc_hook_idle(true);
+        return;
+    }
     pamc_timer_start(timer, pamc_now_ms() + 50);
 }
+
+/* A connection or a request: the tick runs again while the worker is busy. */
+void pamc_server_activity(void)
+{
+    if (tick_parked) {
+        tick_parked = false;
+        pamc_cluster_heartbeat();
+        pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
+        pamc_hook_idle(false);
+    }
+}
+
+#ifndef __APPLE__
+static void on_wake(pamc_watch *watch, uint32_t events)
+{
+    (void) events;
+    char buffer[64];
+    while (read(watch->fd, buffer, sizeof buffer) > 0) {
+    }
+    if (tick_parked) {
+        tick_parked = false;
+        pamc_hook_idle(false);
+        on_tick(&tick_timer); /* the signal or the drain, at once */
+    }
+}
+#endif
 
 int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
 {
@@ -539,6 +611,19 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     pamc_timer_init(&tick_timer, on_tick, NULL);
     pamc_timer_init(&accept_timer, on_accept_timer, NULL);
     pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
+    tick_parked = false;
+#ifndef __APPLE__
+    /* kept for the life of the process: a helper thread may still write */
+    if (wake_pipe[0] < 0 && pipe2(wake_pipe, O_NONBLOCK | O_CLOEXEC) != 0) {
+        wake_pipe[0] = wake_pipe[1] = -1;
+    }
+    if (wake_pipe[0] >= 0) {
+        pamc_watch_init(&wake_watch, wake_pipe[0], on_wake, NULL);
+        if (pamc_watch_set(&wake_watch, PAMC_READ) != 0) {
+            pamc_watch_stop(&wake_watch);
+        }
+    }
+#endif
     task_worker = getenv("PAM_TASK_WORKER") != NULL;
     if (pamc_balance_start(serve_accepted)) {
         balance_publish(0); /* its room under maxConnections */
@@ -554,6 +639,9 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
 
     pamc_timer_stop(&tick_timer);
     pamc_timer_stop(&accept_timer);
+    if (wake_pipe[0] >= 0) {
+        pamc_watch_stop(&wake_watch);
+    }
     pamc_balance_stop();
     if (listen_fd >= 0) {
         pamc_watch_stop(&listen_watch);

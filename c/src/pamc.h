@@ -139,6 +139,9 @@ void pamc_server_request_drain(void);
 void pamc_server_worker_retired(void);
 /* A connection closed: resumes accepting when maxConnections paused it. */
 void pamc_server_connection_closed(void);
+/* A connection was accepted or a request started: an idle worker's tick
+ * (heartbeat, drain, trimming) runs again. */
+void pamc_server_activity(void);
 /* 0-based index of this worker (cluster.c sets it before serving). */
 extern unsigned pamc_worker_index;
 /* Workers serving this application (0 when unknown: one process). */
@@ -173,10 +176,14 @@ bool pamc_enable_server_opcache(void);
 int pamc_cache_purge_main(int argc, char **argv) __attribute__((weak));
 /* `pam __traffic_proxy` (traffic module; absent without it). */
 int pamc_traffic_proxy_main(int argc, char **argv) __attribute__((weak));
-/* Called by the worker loop every tick: liveness for the master's watchdog. */
+/* Called by the worker loop every tick while busy: liveness for the master's
+ * watchdog. */
 void pamc_cluster_heartbeat(void);
 /* --max-requests reached or PHP retired the worker: replace it, make before break. */
 void pamc_cluster_request_replacement(void);
+/* The worker is idle and parks its tick: the watchdog skips it (heartbeat 0)
+ * until the next pamc_cluster_heartbeat(). */
+void pamc_cluster_heartbeat_idle(void);
 #ifdef __APPLE__
 /* Darwin accept balancing (prefork.c): publishes this worker's open
  * connections and answers whether it should accept the next one. */

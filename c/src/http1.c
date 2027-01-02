@@ -1857,6 +1857,7 @@ static void connection_try_parse(connection *c)
 bool pamc_http1_accept(int fd, const struct sockaddr *address, socklen_t address_length, const pamc_io *io, void *io_ctx,
                        const char *scheme)
 {
+    pamc_server_activity();
     connection *c = free_connections;
     if (c != NULL) {
         free_connections = c->next_free;
