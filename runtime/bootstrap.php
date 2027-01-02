@@ -3553,6 +3553,7 @@ namespace Pam\Internal {
             } catch (WebSocketProtocolError $error) {
                 self::protocolError($socketId, $error);
             } catch (\Throwable $error) {
+                self::retireWorkerAfter($error);
                 \Pam\Observability\Telemetry::log('error', 'Unhandled WebSocket exception', [
                     'exception' => $error::class,
                     'message' => $error->getMessage(),
