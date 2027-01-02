@@ -1,4 +1,4 @@
-"""pcntl_signal() of a request is undone when it ends (push-in/pam-team#1242):
+"""pcntl_signal() of a request is undone when it ends:
 the PHP handlers and the worker's signal dispositions are the boot ones again."""
 
 import json

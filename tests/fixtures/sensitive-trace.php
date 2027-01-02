@@ -6,7 +6,7 @@ declare(strict_types=1);
 // getTrace() (error reporters and debug pages read the frame arguments).
 // Prints one JSON object: per case, the leaked secrets and whether the
 // frames carry SensitiveParameterValue; then the parameters that lack the
-// attribute. push-in/pam-team#350; the request a handler receives, #848.
+// attribute, and the request a handler receives.
 
 ini_set('zend.exception_ignore_args', '0'); // the engine default; reporters see the arguments
 
@@ -86,7 +86,7 @@ $cases = [
     'client-post' => inspect($client->post(...), [$url, 'FAKE_BODY_SECRET', $headers]),
     'client-request' => inspect($client->request(...), ['PUT', $url, $headers, 'FAKE_BODY_SECRET']),
     'client-invalid-header' => inspect($client->get(...), [$url, ['Authorization' => 'Bearer FAKE_BEARER_VALUE', 'bad header' => 'x']]),
-    // A curl-style header list is refused before connecting, from its own frame (#816).
+    // A curl-style header list is refused before connecting, from its own frame.
     'client-header-list' => inspect($client->get(...), [$url, ['Authorization: Bearer FAKE_BEARER_VALUE']]),
     'redis-client' => inspect(
         static fn (#[SensitiveParameter] string $password) => new Pam\Redis\Client(host: '', password: $password),
@@ -103,7 +103,7 @@ $cases = [
 ];
 
 // What a handler puts in its response: a session cookie, a token header, a
-// body that does not encode (#848).
+// body that does not encode.
 $cases['response-cookie'] = inspect((new Pam\Http\Response())->cookie(...), ['session', 'FAKE_SESSION_COOKIE', ['partitioned' => true]]);
 $cases['response-header'] = inspect((new Pam\Http\Response())->header(...), ['x-token', "FAKE_INBOUND_TOKEN\r\nx: y"]);
 $cases['response-json'] = inspect((new Pam\Http\Response())->json(...), [['token' => 'FAKE_INBOUND_TOKEN', 'ratio' => NAN]]);
@@ -120,7 +120,7 @@ $cases['client-response-json'] = inspect(
 
 // An exception a handler creates (and hands to an error reporter) carries the
 // runtime frames that dispatched the request: they must not hold its headers,
-// cookies, query or body (#848). The handlers hide their own arguments, as
+// cookies, query or body. The handlers hide their own arguments, as
 // inspect() does, so whatever leaks comes from the runtime.
 $created = null;
 Pam\Internal\Runtime::registerHttpHandler(
@@ -202,7 +202,7 @@ $expected = [
     [Pam\WS\NatsAdapter::class, '__construct', ['token', 'password']],
     [Pam\WS\NatsAdapter::class, 'writeFrame', ['frame']],
     [Pam\Database\IsolatedPdoPool::class, '__construct', ['dsn', 'password']],
-    // The request a handler receives and the responses the client returns (#848).
+    // The request a handler receives and the responses the client returns.
     [Pam\Http\Request::class, '__construct', ['query', 'headers', 'body']],
     [Pam\Http\ClientResponse::class, '__construct', ['headers', 'body']],
     [Pam\Http\Response::class, 'header', ['value']],

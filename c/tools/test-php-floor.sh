@@ -3,7 +3,7 @@
 # PHP_VERSION or on another series, accepts the pin and newer patches with or
 # without a Debian revision, and only warns with --warn-only; an unreadable
 # version fails in both modes. scripts/build-release-linux.sh runs it on
-# php-config before building the shared variant (card #872). Needs neither a
+# php-config before building the shared variant. Needs neither a
 # compiler nor the network.
 #
 # Usage: c/tools/test-php-floor.sh

@@ -29,7 +29,7 @@ Route::get('/session', static function (Request $request): array {
 });
 
 // A page whose layout leaves through exit() after the page's content, as an
-// exit() after a redirect header or a forgotten dd() does (push-in/pam-team#361).
+// exit() after a redirect header or a forgotten dd() does.
 Route::get('/bailout/page/{who}', static fn (Request $request, string $who) => view('bailout.page', [
     'who' => $who,
     'secret' => strtoupper($who) . '-PRIVATE-BALANCE-1234',
@@ -60,13 +60,13 @@ Route::get('/inertia-contract', static fn () => Inertia::render('Compatibility',
 ]));
 
 // The middleware shares `flash` with the visitor who has one; the provider
-// shared `app` at boot (push-in/pam-team#250).
+// shared `app` at boot.
 Route::get('/inertia/flash', static fn () => redirect('/inertia/page')->with('status', 'saved-by-alice'));
 
 Route::get('/inertia/page', static fn () => Inertia::render('Shared'))
     ->middleware(PamLaravelInertiaMiddleware::class);
 
-// The toaster was made at boot with the factory (push-in/pam-team#250).
+// The toaster was made at boot with the factory.
 Route::get('/inertia/toast', static function () {
     app(PamLaravelToaster::class)->success('toast-for-dave');
 
@@ -118,5 +118,5 @@ Route::get('/identity', static function (): array {
     ];
 });
 
-// "123" is a valid header name, but PHP stores the key as an int (push-in/pam-team#674).
+// "123" is a valid header name, but PHP stores the key as an int.
 Route::get('/numeric-header', static fn () => response('numeric')->header('123', 'num'));

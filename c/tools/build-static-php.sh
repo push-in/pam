@@ -555,8 +555,8 @@ printf '%s\n' "PHP $PHP_VERSION static SDK" "built from: $PHP_DIST" "date: $(dat
 # sources, the Ubuntu packages, the archives linked into the engine (the
 # compiler's runtime included), the shared libraries next to it and the C
 # core's vendored code. Something without a line in c/tools/third-party.tsv
-# stops the build (card #533), and so does a GPL component or an LGPL one
-# linked in outside c/tools/third-party-static-lgpl.tsv (cards #566, #571).
+# stops the build, and so does a GPL component or an LGPL one
+# linked in outside c/tools/third-party-static-lgpl.tsv.
 owner_deb() {
     local package
     package=$(dpkg -S "$(readlink -f "$1")" | head -n 1 | cut -d: -f1)

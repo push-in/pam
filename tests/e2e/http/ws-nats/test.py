@@ -1,4 +1,4 @@
-"""Two workers share WebSocket events through NATS (board #1011).
+"""Two workers share WebSocket events through NATS.
 
 Pam\\WS\\NatsAdapter used to keep the connection it opened at boot, which
 turned off the post-boot zygote (`pam start` fell back to pre-boot forking).

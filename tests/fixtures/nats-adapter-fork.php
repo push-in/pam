@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Pam\WS\NatsAdapter across a fork (board #1011), driven through the Pam\Fork
+ * Pam\WS\NatsAdapter across a fork, driven through the Pam\Fork
  * phases the post-boot zygote runs: prepare() in the zygote, forked() in each
  * worker. The mock in tests/contracts/cli.py plays NATS.
  *

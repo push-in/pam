@@ -6,7 +6,7 @@
 # The pin is PHP_VERSION in c/tools/build-static-php.sh, the version the
 # static x86_64 engine is built from and the release notes announce. The
 # shared linux-aarch64 runtime ships packages.sury.org's libphp instead, at
-# whatever version apt has on the day (card #872): when sury lags a PHP
+# whatever version apt has on the day: when sury lags a PHP
 # security release, that runtime would ship the previous PHP under notes that
 # say otherwise. scripts/build-release-linux.sh runs this on php-config's
 # version before building and on the built engine's PHP_VERSION after.

@@ -228,7 +228,7 @@ done
 # LGPL linked in: refused, unless the static LGPL list names it with a reason.
 printf '%s\n' 'a libgnutls.a' > "$work/used.txt"
 refused_gate "static LGPL" "GnuTLS (LGPL-2.1-or-later) is linked in statically"
-printf '# name\treason\nGnuTLS\tcurl, card #571\n' > "$work/static-lgpl.tsv"
+printf '# name\treason\nGnuTLS\tlinked by curl\n' > "$work/static-lgpl.tsv"
 gate --static-lgpl "$work/static-lgpl.tsv" || fail "a listed static LGPL component was refused"
 printf 'Nettle\tanother component\n' > "$work/static-lgpl.tsv"
 refused_gate "static LGPL listed under another name" "is linked in statically" --static-lgpl "$work/static-lgpl.tsv"

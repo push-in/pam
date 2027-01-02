@@ -11,7 +11,7 @@ use Psr\Http\Message\StreamInterface;
 
 /**
  * A PSR-7 response that validates nothing, like a hand-rolled one: the
- * runtime must not write what it is given as it is (board #637).
+ * runtime must not write what it is given as it is.
  */
 final class LenientResponse implements ResponseInterface
 {
@@ -55,7 +55,7 @@ final class LenientResponse implements ResponseInterface
         '/redirect' => new LenientResponse(302, ['Location' => [$next]], new Stream('')),
         '/value-nul' => new LenientResponse(302, ['Location' => ["/ok\0x"]], new Stream('')),
         // A numeric header name is a valid token, and PHP turns its array
-        // key into an int (board #674).
+        // key into an int.
         '/num' => (new \Pam\Http\Psr7\Response(200, [], 'num'))->withHeader('123', 'num'),
         '/num-lenient' => new LenientResponse(200, ['123' => ['num']], new Stream('num-lenient')),
         '/num-request' => new \Pam\Http\Psr7\Response(200, ['X-Seen' => $request->getHeaderLine('123')], 'num-request'),

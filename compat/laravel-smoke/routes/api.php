@@ -327,8 +327,7 @@ Route::post('/transaction/lost', static function (): array {
 });
 
 // A request that leaves through exit() inside its transaction: no finally
-// runs, so nothing rolls it back on the connection the worker shares
-// (push-in/pam-team#361).
+// runs, so nothing rolls it back on the connection the worker shares.
 Route::post('/transaction/exit', static function (): never {
     DB::beginTransaction();
     DB::table('pam_items')->insert(['value' => 'exited', 'created_at' => now(), 'updated_at' => now()]);
@@ -337,7 +336,7 @@ Route::post('/transaction/exit', static function (): never {
 });
 
 // Kept the worker past requestTimeoutMs with the transaction open: a loop
-// without a call, which pam start's JIT compiles (push-in/pam-team#338).
+// without a call, which pam start's JIT compiles.
 Route::post('/transaction/spinning', static function (): array {
     DB::beginTransaction();
     DB::table('pam_items')->insert(['value' => 'spinning', 'created_at' => now(), 'updated_at' => now()]);

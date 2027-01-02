@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# A social login does not stall the PAM worker while the provider answers
-# (push-in/pam-team#433), with nimbus-socialite from this checkout.
+# A social login does not stall the PAM worker while the provider answers, with nimbus-socialite from this checkout.
 #
 # league/oauth2-client talks to the provider with Guzzle, which blocks the whole
 # worker inside PAM. With `OAuthHttpHandler::client()` as the provider's
@@ -8,7 +7,7 @@
 # login request. This runs a `pam init --template api` project for real, one worker,
 # against a local provider whose token endpoint answers after 2 seconds:
 #
-#   PAM_BIN=~/pam-team/tools/pam/bin/pam tests/nimbus/social-login-nonblocking.sh
+#   PAM_BIN=/path/to/pam tests/nimbus/social-login-nonblocking.sh
 #   CLIENT=guzzle tests/nimbus/social-login-nonblocking.sh   # the provider's own Guzzle client
 #
 # Checks:

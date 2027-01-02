@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /*
  * Two workers (`pam start --workers 2`) share WebSocket events through
- * Pam\WS\NatsAdapter (board #1011). The adapter subscribes at boot, closes
+ * Pam\WS\NatsAdapter. The adapter subscribes at boot, closes
  * that connection before the post-boot zygote forks, and each worker
  * subscribes again right after its fork. The NATS server is nats_stub.py,
  * started once for the case by whichever process boots the application first.

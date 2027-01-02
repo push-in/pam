@@ -27,7 +27,7 @@ case $(uname -s) in
         if [ ! -f "${php_dist}/lib/libphp.so" ]; then
             # The bundle carries the pinned PCRE2 the release engines ship,
             # not the build host's: the tests must run the regex engine
-            # users get (card #348, tests/e2e/cases/pcre-jit-skipzero).
+            # users get (tests/e2e/cases/pcre-jit-skipzero).
             pcre2_prefix=${PCRE2_PREFIX:-$(dirname -- "${php_dist}")/pcre2}
             if [ ! -f "${pcre2_prefix}/lib/libpcre2-8.so.0" ]; then
                 JOBS=${jobs} "${repository_root}/c/tools/build-pcre2.sh" shared "${pcre2_prefix}"

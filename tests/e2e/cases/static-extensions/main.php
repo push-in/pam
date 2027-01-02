@@ -28,7 +28,7 @@ $avif = imagecreatefromavif($avifFile);
 $out['avif'] = [filesize($avifFile) > 0, imagesx($avif), imagesy($avif)];
 unlink($avifFile);
 // Palette conversion is libgd's own quantizer: libimagequant (GPL) is not
-// built in (card #566). Four flat colors stay within a few steps of their own.
+// built in. Four flat colors stay within a few steps of their own.
 $quadrants = [[0, 0, 0xC80A14], [4, 0, 0x14C80A], [0, 4, 0x0A14C8], [4, 4, 0xF0F0F0]];
 $four = imagecreatetruecolor(8, 8);
 foreach ($quadrants as [$x, $y, $color]) {

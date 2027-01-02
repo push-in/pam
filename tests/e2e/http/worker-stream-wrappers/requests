@@ -1,4 +1,4 @@
-# Stream wrappers and filters a request registers (push-in/pam-team#1242).
+# Stream wrappers and filters a request registers.
 # A library registers its scheme on first use behind a static flag: the
 # worker's later requests still find it (laravel/serializable-closure).
 GET /lazy

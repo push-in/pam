@@ -1,4 +1,4 @@
-"""Process state one request changes, read by the next request (push-in/pam-team#1233).
+"""Process state one request changes, read by the next request.
 
 For every probe of probes.php: read it (boot), change it in request A, read it
 again in request B. B reads the boot value under a SAPI that runs one PHP

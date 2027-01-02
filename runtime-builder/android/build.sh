@@ -111,7 +111,7 @@ BUILD_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pam-php-android.XXXXXX")"
 trap 'rm -rf -- "${BUILD_ROOT}"' EXIT
 
 # One URL: retry every error for up to five minutes, as fetch() in
-# c/tools/sources.sh does for a last URL (push-in/pam-team#1063); `--retry 3`
+# c/tools/sources.sh does for a last URL; `--retry 3`
 # alone gives up at once on a refused connection and after 7 s on a DNS failure.
 curl --fail --location --retry "${PAM_FETCH_RETRIES:-8}" --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" \
     --retry-max-time 300 --retry-all-errors "${PHP_URL}" --output "${BUILD_ROOT}/${PHP_ARCHIVE}"
@@ -193,7 +193,7 @@ build_abi() {
     # PCRE2 from the pin of c/tools/build-static-php.sh, not the pcre2lib
     # copy inside php-src: PHP releases lag PCRE2's security releases (PHP
     # 8.5.14 still bundles 10.44; 10.45-10.50 fix out-of-bounds writes that
-    # preg_* reaches with a pattern from the app's input, card #862).
+    # preg_* reaches with a pattern from the app's input).
     HOST="${host}" \
     CC="${TOOLCHAIN}/bin/${clang_prefix}${ANDROID_API}-clang" \
     AR="${TOOLCHAIN}/bin/llvm-ar" \

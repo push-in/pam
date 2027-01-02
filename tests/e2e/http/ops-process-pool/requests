@@ -1,4 +1,4 @@
-# A Pam\Task\ProcessPool timeout kills the whole tree (push-in/pam-team#916).
+# A Pam\Task\ProcessPool timeout kills the whole tree.
 # run() on the request Fiber goes through the runtime's native process
 # operation, with the child in its own process group; submit() (a future)
 # takes the proc_open path, covered by cases/script-process-pool-tree.

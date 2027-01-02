@@ -2,9 +2,8 @@
 # fetch() of runtime-builder/ios/build.sh against a local HTTP server and the
 # real curl: it waits out a host that is unreachable for a while, moves on to
 # the fallback when the first host stays down, and stops on a SHA-256 mismatch
-# without trying another URL (push-in/pam-team#370). A 404 before a fallback
-# moves on at once, while a refused connection there is still waited out
-# (push-in/pam-team#1063). Runs on Linux, without Xcode or the network.
+# without trying another URL. A 404 before a fallback
+# moves on at once, while a refused connection there is still waited out. Runs on Linux, without Xcode or the network.
 #
 # Usage: runtime-builder/ios/test-fetch.sh
 set -euo pipefail

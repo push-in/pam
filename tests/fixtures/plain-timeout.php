@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 // A handler without a framework: the runtime itself answers and logs
 // Pam\Http\RequestTimedOut. The stuck check gets a password, which the log
-// must not carry (push-in/pam-team#338).
+// must not carry.
 
 use Pam\Http\Request;
 use Pam\Http\Response;

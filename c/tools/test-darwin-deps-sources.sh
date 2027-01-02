@@ -39,7 +39,7 @@ done
 # A curl that serves files from a directory, logs every URL with the errors
 # it may retry, and answers 404 for archive.ubuntu.com: the launchpad
 # fallback serves a tampered orig tarball. The archive URL must not retry
-# every error, or a 404 waits out the retry window (push-in/pam-team#1063).
+# every error, or a 404 waits out the retry window.
 mkdir -p "$work/served" "$work/bin"
 printf 'not the nghttp2 tarball\n' > "$work/served/nghttp2_$version.orig.tar.bz2"
 cat > "$work/bin/curl" <<CURL

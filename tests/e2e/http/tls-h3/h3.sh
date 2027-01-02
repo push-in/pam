@@ -80,7 +80,7 @@ for i in $(seq 1 120); do many+=(-H "x-h$i: v"); done
 out=$(q "${many[@]}" -w ' %{http_code}' "$U/")
 [ "$out" = '{"error":"Request Header Fields Too Large","message":"request headers exceed the configured limit"} 431' ] || fail "431: $out"
 
-# :authority is uri-host [":" port] as Host over HTTP/1.1 (push-in/pam-team#306).
+# :authority is uri-host [":" port] as Host over HTTP/1.1.
 # curl sends -H Host as :authority; nghttp3 already ends the connection on
 # userinfo ("@"), so these are values only the server's check refuses.
 for bad in 'app.test:80x' '[not-v6]:443' 'app.test,evil.example'; do

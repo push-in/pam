@@ -4,8 +4,7 @@
  *
  * A pipe (systemd, Docker, `pam start`'s own log) keeps a write(2) whole only
  * up to PIPE_BUF bytes, and stderr has no buffer: fprintf() split a record in
- * several writes, and the lines of other workers landed in the middle of it
- * (push-in/pam-team#505). A record is formatted on the stack and written with
+ * several writes, and the lines of other workers landed in the middle of it. A record is formatted on the stack and written with
  * one write(2) of at most PAMC_LOG_LINE_MAX bytes, as the PHP runtime does
  * for its own records (Observability::MAX_RECORD_BYTES).
  */

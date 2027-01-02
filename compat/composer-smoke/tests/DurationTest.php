@@ -16,7 +16,7 @@ if (!class_exists(Duration::class)) {
 
 /**
  * Durations in seconds become whole microseconds or milliseconds without a float-to-int cast
- * outside the int range, which PHP 8.5 warns about (board #1184).
+ * outside the int range, which PHP 8.5 warns about.
  */
 final class DurationTest extends TestCase
 {

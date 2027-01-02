@@ -6,7 +6,7 @@ use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Http\Server;
 
-// pcntl_signal() in a request ends with it (push-in/pam-team#1242): each signal
+// pcntl_signal() in a request ends with it: each signal
 // gets the bootstrap's PHP handler back, and one PHP did not handle at boot
 // gets the worker's own disposition back. The signal masks come from
 // /proc/self/status, so the check needs pcntl and Linux; signals.py skips it
