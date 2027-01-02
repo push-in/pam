@@ -290,7 +290,7 @@ class GateRunTest(unittest.TestCase):
                 self.assertEqual(1, code)
                 self.assertIn("::error title=composer audit (compat/laravel-smoke)::PKSA-p55t-9wkx-qkz1", output)
                 summary = self.summary.read_text()
-                self.assertIn("`tipo:security`, `area:core` and the advisory ID", summary)
+                self.assertIn("a core security issue with the advisory ID", summary)
                 self.assertIn("next release train", summary)
 
     def test_a_pull_request_that_changes_the_fixture_fails(self) -> None:
