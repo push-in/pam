@@ -17,7 +17,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  * ```php
  * final class SyncAccounts extends Command
  * {
- *     protected $signature = 'buck:sync {account? : One account id} {--force}';
+ *     protected $signature = 'reports:sync {account? : One account id} {--force}';
  *     protected $description = 'Synchronizes the monitored accounts.';
  *
  *     public function handle(AccountSync $sync): int

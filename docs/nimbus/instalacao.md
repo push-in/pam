@@ -142,7 +142,7 @@ Para testar uma mudança do framework num app antes da release, aponte o Compose
 ]
 ```
 
-Com `"symlink": false` o Composer copia a pasta; o `.gitattributes` do Nimbus (`export-ignore`) tira da cópia `vendor/`, `.build/`, `tests/` e `benchmarks/`, que levaram o `vendor/` do app do piloto a 221 MB.
+Com `"symlink": false` o Composer copia a pasta; o `.gitattributes` do Nimbus (`export-ignore`) tira da cópia `vendor/`, `.build/`, `tests/` e `benchmarks/`, que levaram o `vendor/` de um app real a 221 MB.
 
 ## Verificar o projeto
 

@@ -107,8 +107,8 @@ final class Kernel
     }
 
     /**
-     * Runs a command in this process (`Schedule::command()`, tests): `call('buck:sync --force')`
-     * or `call('buck:sync', ['account' => '7', '--force' => true])`. The output is kept for `output()`.
+     * Runs a command in this process (`Schedule::command()`, tests): `call('reports:sync --force')`
+     * or `call('reports:sync', ['account' => '7', '--force' => true])`. The output is kept for `output()`.
      *
      * @param array<string, mixed>|list<string> $parameters
      */

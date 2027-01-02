@@ -13,8 +13,8 @@ use Pam\Http\Request;
  *
  * ```php
  * $limiter = $app->container()->get(RateLimiter::class);
- * $limiter->for('buck-ask', fn (Request $request) => Limit::perMinute(10)->by($request->header('x-account') ?? ''));
- * $app->post('/ask', AskController::class)->rateLimit('buck-ask');
+ * $limiter->for('orders-ask', fn (Request $request) => Limit::perMinute(10)->by($request->header('x-account') ?? ''));
+ * $app->post('/ask', AskController::class)->rateLimit('orders-ask');
  * $app->post('/login', LoginController::class)->throttle(3, 1); // throttle:3,1
  * ```
  */

@@ -10,7 +10,7 @@ use Symfony\Component\Console\Input\InputOption;
 /**
  * Parses a Laravel command signature into Symfony arguments and options:
  *
- * `buck:sync {account : The account id} {days?} {--force} {--limit=100} {--Q|queue=*}`
+ * `reports:sync {account : The account id} {days?} {--force} {--limit=100} {--Q|queue=*}`
  *
  * @internal Used by `Command`; the signature syntax is the public contract.
  */

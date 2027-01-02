@@ -79,7 +79,7 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 - [API pública completa](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/PUBLIC-API.md), gerada a partir do `api-surface.json`.
 - [Changelog](https://github.com/push-in/pam/blob/main/packages/nimbus/CHANGELOG.md) e [guia de atualização](https://github.com/push-in/pam/blob/main/packages/nimbus/UPGRADE.md).
 - [Política de versões](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md): o que é API pública, ciclo de deprecação de uma minor, suporte da 1.x (correções de segurança por 18 meses depois da 2.0).
-- [Regras Rector Laravel → Nimbus](https://github.com/push-in/pam/tree/main/packages/nimbus-rector) e [plano do piloto com um serviço da Pushin](https://github.com/push-in/pam/blob/main/docs/dogfood-plan.md).
+- [Regras Rector Laravel → Nimbus](https://github.com/push-in/pam/tree/main/packages/nimbus-rector).
 - [Referência do CLI `pam`](https://github.com/push-in/pam/blob/main/docs/cli.md).
 
 Até a 1.0 o Nimbus segue SemVer na linha 0.x: uma versão minor ainda pode ajustar a API pública, sempre registrada no changelog. A partir da 1.0 vale a [política de versões](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md), conferida no CI pelo `api-surface.json` e pelo `roave/backward-compatibility-check` contra a última tag.

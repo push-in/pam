@@ -108,7 +108,7 @@ strings other than `auth*` and `throttle:…` (Nimbus accepts `throttle:` aliase
 Laravel prefixes `routes/api.php` with `api`; Nimbus does not, so wrap the
 converted file in `$router->prefix('api')->group(...)` or add `api/` to each path.
 
-Measured on `buck-log-intelligence` (29 routes, 11 controllers, 4 middleware):
+Measured on a real Laravel application (29 routes, 11 controllers, 4 middleware):
 `rector process --dry-run` changes 17 files of `app/Http` and `routes/api.php`.
 
 ## Tests

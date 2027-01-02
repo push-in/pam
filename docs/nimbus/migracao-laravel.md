@@ -56,7 +56,7 @@ O que o conjunto reescreve:
 
 Ficam para revisão manual: `response()->json()` com cabeçalhos ou opções, `response()` dentro de middleware do Laravel, `Route::group([...])` com array, `Route::controller()`, `abort()` com status sem `ProblemCode` (402, por exemplo), entidades, queries, jobs, validação e autenticação. O `routes/api.php` do Laravel ganha o prefixo `api` automaticamente e o Nimbus não: envolva o arquivo convertido em `$router->prefix('api')->group(...)`.
 
-No `buck-log-intelligence` (29 rotas, 11 controllers), o `--dry-run` altera 17 arquivos de `app/Http` e o `routes/api.php`.
+Num app Laravel real (29 rotas, 11 controllers), o `--dry-run` altera 17 arquivos de `app/Http` e o `routes/api.php`.
 
 ## Rotas
 
@@ -114,7 +114,7 @@ $router->controller(ProductController::class, function (RouteRegistrar $router):
 - `resource()` registra `index`, `store`, `show`, `update` e `destroy` (sem `create` e `edit`) e aceita uma closure para rotas extras do recurso; `apiResource()` registra as mesmas cinco sem closure.
 - `whereNumber`, `whereUuid`, `whereUlid`, `whereAlpha`, `whereAlphaNumeric` viram `where('x', RouteConstraint::Integer|Uuid|Ulid|Alpha|AlphaNumeric)`; `RouteConstraint::Slug` também existe e `where()` aceita uma regex.
 - `->name()` existe por rota (vira o `operationId` do OpenAPI), mas não há `->name('v1.')` em grupo nem helper `route('nome')` para gerar URL.
-- `->middleware('signed')` vira `->signed()`; `->middleware('throttle:buck')` e `throttle:3,1` funcionam como estão, sobre os limitadores de `$app->rateLimiter()->for()` ([Redis](./redis.md#limitadores-nomeados-throttle)).
+- `->middleware('signed')` vira `->signed()`; `->middleware('throttle:orders')` e `throttle:3,1` funcionam como estão, sobre os limitadores de `$app->rateLimiter()->for()` ([Redis](./redis.md#limitadores-nomeados-throttle)).
 
 ### Route model binding
 
@@ -1368,7 +1368,7 @@ $app->background()->scheduler(new Scheduler($schedule, new RedisSchedulerLock(Re
 | `php artisan route:list` | `pam routes` |
 | `php artisan test` | `pam test` |
 | `php artisan make:*` | `pam make:controller`, `make:model`, `make:request`, `make:resource`, `make:repository`, `make:job`, `make:factory`, `make:seeder`, `make:migration`, `make:test` |
-| comandos próprios (`Command`, `$signature`, `handle()`) | `Nimbus\Console\Command` com a mesma `$signature`, em `app/Console/Commands`; `pam bin/nimbus buck:sync` (requer `symfony/console`) |
+| comandos próprios (`Command`, `$signature`, `handle()`) | `Nimbus\Console\Command` com a mesma `$signature`, em `app/Console/Commands`; `pam bin/nimbus reports:sync` (requer `symfony/console`) |
 | `php artisan migrate`, `migrate:status`, `migrate:rollback`, `db:seed` | `pam bin/nimbus migrate`, `migrate:status`, `migrate:rollback`, `db:seed` |
 | `php artisan schedule:list` | `pam bin/nimbus schedule:list` |
 | cache de schema | `pam bin/nimbus schema:cache` / `schema:clear` |

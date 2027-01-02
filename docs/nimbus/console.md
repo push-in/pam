@@ -43,7 +43,7 @@ use Nimbus\Console\Command;
 
 final class SyncAccounts extends Command
 {
-    protected $signature = 'buck:sync {account? : Uma conta} {--force} {--limit=100}';
+    protected $signature = 'reports:sync {account? : Uma conta} {--force} {--limit=100}';
 
     protected $description = 'Sincroniza as contas monitoradas.';
 
@@ -66,7 +66,7 @@ final class SyncAccounts extends Command
 
 ```php
 $schedule = new Schedule($queue, timezone: 'America/Sao_Paulo', container: $app->container());
-$schedule->command('buck:sync --force')->hourly()->withoutOverlapping();
+$schedule->command('reports:sync --force')->hourly()->withoutOverlapping();
 $schedule->command(SyncAccounts::class, ['account' => '7'])->dailyAt('03:00');
 ```
 

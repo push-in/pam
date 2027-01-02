@@ -16,7 +16,7 @@ use Pam\Http\Request;
 use Pam\Http\Response;
 
 /**
- * Laravel's `throttle` middleware: a named limiter (`throttle:buck`, `->rateLimit('buck')`)
+ * Laravel's `throttle` middleware: a named limiter (`throttle:orders`, `->rateLimit('orders')`)
  * or an inline limit (`throttle:3,1`, `->throttle(3, 1)`), with fixed windows and the
  * `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `Retry-After` and `X-RateLimit-Reset` headers.
  *
@@ -58,7 +58,7 @@ final readonly class ThrottleRequestsMiddleware implements MiddlewareInterface
         return new self($container, null, $maxAttempts, $decaySeconds, $prefix);
     }
 
-    /** Laravel's alias: `throttle:buck` (named limiter) or `throttle:3,1` (attempts, minutes). */
+    /** Laravel's alias: `throttle:orders` (named limiter) or `throttle:3,1` (attempts, minutes). */
     public static function fromAlias(Container $container, string $alias): self
     {
         $arguments = explode(',', substr($alias, strlen('throttle:')));

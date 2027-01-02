@@ -1843,7 +1843,7 @@ Runtime fixes found while documenting PAM 2.2.27.
 - New package `packages/nimbus-rector` (`pushinbr/nimbus-rector`): Rector set
   `NimbusSetList::LARAVEL_TO_NIMBUS` for the mechanical part of a Laravel to Nimbus port, split to
   `push-in/nimbus-rector` by the independent package release (`v0.1.0`) (#224).
-- Nimbus: Laravel parity gaps from the `buck-log-intelligence` pilot (#213 to #223), see
+- Nimbus: Laravel parity gaps found porting a real Laravel application (#213 to #223), see
   `packages/nimbus/CHANGELOG.md`.
 - CI: `Nimbus backward compatibility` runs `roave/backward-compatibility-check` against the newest
   tag of `push-in/nimbus`; `Nimbus Rector` runs the rule fixtures.

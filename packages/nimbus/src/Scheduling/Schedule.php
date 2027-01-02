@@ -78,7 +78,7 @@ final class Schedule
 
     /**
      * Runs a console command of the application in the worker when due, as Laravel's
-     * `$schedule->command('buck:sync --force')->hourly()->withoutOverlapping()`. A non-zero
+     * `$schedule->command('reports:sync --force')->hourly()->withoutOverlapping()`. A non-zero
      * exit code fails the task with the command output. Requires a container on the Schedule.
      *
      * @param string|class-string $command A command line or a command class.
