@@ -91,6 +91,14 @@ cleanup() {
     for pid in $(tree $$); do
         [ "$pid" = $$ ] || kill -TERM "$pid" 2>/dev/null || true
     done
+    # last resort: every server of this run has $WORK in its arguments (its
+    # config, valgrind's vgdb prefix); one that left the session (an FPM worker
+    # under valgrind was found reparented to init after a cell) dies here
+    for pid in $(pgrep -u "$(id -u)" -f -- "$WORK/" 2>/dev/null || true); do
+        [ "$pid" = $$ ] && continue
+        echo "cost.sh: killing a leftover process of this run: $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | cut -c1-160)" >&2
+        kill -KILL "$pid" 2>/dev/null || true
+    done
     rm -rf "$WORK"
 }
 trap cleanup EXIT
