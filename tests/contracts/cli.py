@@ -1387,6 +1387,37 @@ def lints_php_files_like_php_cli(context):
     ensure(re.search(r"Parse error: syntax error, .* in Standard input code on line 2", text(stdout)), text(stdout))
 
 
+# vendor/bin tools that print one line on stdout and one on stderr
+_FAKE_TOOL = "<?php\necho \"%(name)s out\\n\";\nfwrite(STDERR, \"%(name)s err\\n\");\n"
+
+
+@test
+def lint_keeps_every_gate_output_in_a_redirected_file(context):
+    """`pam lint > file 2>&1` kept only the last tool's output: each child was
+    started after proc_open() had seeked stdout and stderr back to the start
+    of the file, so every gate wrote over the ones before it. With the output
+    in a regular file, every line of every gate stays, in order."""
+    root = _temp_dir(context, "lint-redirected")
+    _write(os.path.join(root, "pam.json"), json.dumps({"name": "x", "schema": 1, "type": 1, "version": "0.1.0"}))
+    _write(os.path.join(root, "phpstan.neon"), "parameters:\n  paths: [src]\n")
+    for name in ("pint", "phpstan"):
+        _write(os.path.join(root, "vendor", "bin", name), _FAKE_TOOL % {"name": name})
+    expected = ["pint out", "pint err", "phpstan out", "phpstan err"]
+    for label, together in (("stdout and stderr in one file", True), ("stdout in a file", False)):
+        log = os.path.join(root, "lint.log")
+        with open(log, "wb") as output:
+            process = subprocess.run([lib.BIN, "lint"], cwd=root, stdin=subprocess.DEVNULL, stdout=output,
+                                     stderr=subprocess.STDOUT if together else subprocess.PIPE, timeout=120)
+        with open(log, "rb") as handle:
+            lines = text(handle.read()).splitlines()
+        eq(process.returncode, 0, "%s: %s" % (label, lines))
+        want = expected if together else [line for line in expected if line.endswith(" out")]
+        eq([line for line in lines if line in expected], want, label)
+        if not together:
+            eq([line for line in text(process.stderr).splitlines() if line in expected],
+               ["pint err", "phpstan err"], label + ": stderr")
+
+
 @test
 def accepts_php_cli_no_ini_option_for_isolated_workers(context):
     ini = _temp_dir(context, "tool-worker-disabled.ini")

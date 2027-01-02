@@ -32,6 +32,12 @@ final class Process
     /**
      * Runs a command with inherited stdio and waits for it.
      *
+     * The child inherits descriptors 0, 1 and 2 as they are: passing STDIN,
+     * STDOUT and STDERR in the descriptor spec would make proc_open() seek each
+     * one back to the position of its PHP stream first (php_stream_cast()), so
+     * with output redirected to a file every child would write from the start
+     * of it, over what this process and the previous children wrote.
+     *
      * @param list<string> $argv
      * @param array<string, string>|null $environment full environment (null = inherit)
      */
@@ -40,7 +46,7 @@ final class Process
         [$argv, $environment] = self::preserveEmpty($argv, $environment);
         $process = @proc_open(
             $argv,
-            [0 => STDIN, 1 => STDOUT, 2 => STDERR],
+            [],
             $pipes,
             $cwd,
             $environment,
