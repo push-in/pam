@@ -45,15 +45,15 @@ use Nimbus\RateLimit\Limit;
 use Pam\Http\Request;
 
 $app->rateLimiter()
-    ->for('buck', fn (Request $request) => Limit::perMinute(120)->by($request->getHeader('x-account') ?? ''))
-    ->for('buck-ask', fn (Request $request) => [
+    ->for('orders', fn (Request $request) => Limit::perMinute(120)->by($request->getHeader('x-account') ?? ''))
+    ->for('orders-ask', fn (Request $request) => [
         Limit::perMinute(10)->by($request->getHeader('x-account') ?? ''),
         Limit::perDay(500)->by($request->getHeader('x-account') ?? ''),
     ]);
 
-$router->post('ask', AskController::class)->rateLimit('buck-ask');   // throttle:buck-ask
+$router->post('ask', AskController::class)->rateLimit('orders-ask');   // throttle:orders-ask
 $router->post('login', LoginController::class)->throttle(3, 1);      // throttle:3,1
-$router->middleware('throttle:buck')->group(function ($router) { ... });
+$router->middleware('throttle:orders')->group(function ($router) { ... });
 ```
 
 - `throttle($tentativas, $minutos)` conta por rota e por principal autenticado ou, sem principal, por cliente: o IPv4, ou a rede IPv6 /56 ([Limite por cliente](./autenticacao.md#limite-por-cliente)). Um `ClientIpResolver` registrado no container define o prefixo e os proxies confiáveis.

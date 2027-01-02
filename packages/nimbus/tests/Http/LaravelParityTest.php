@@ -124,10 +124,10 @@ final class LaravelParityTest extends TestCase
     {
         $app = new App(discoverPackages: false);
         $app->renderErrorsWith(new LaravelErrorRenderer());
-        $app->rateLimiter()->for('buck-ask', static fn (Request $request): Limit => Limit::perMinute(2)->by(
+        $app->rateLimiter()->for('orders-ask', static fn (Request $request): Limit => Limit::perMinute(2)->by(
             $request->getHeader('x-account') ?? 'anonymous',
         ));
-        $app->get('/ask', static fn (): array => ['ok' => true])->rateLimit('buck-ask');
+        $app->get('/ask', static fn (): array => ['ok' => true])->rateLimit('orders-ask');
         $client = new TestClient($app);
 
         $first = $client->get('/ask', ['x-account' => 'a'])->assertOk();

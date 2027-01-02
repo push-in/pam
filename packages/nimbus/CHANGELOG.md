@@ -600,7 +600,7 @@ Second round of fixes from the 2026-11-20 security audit.
 Productivity parity with Laravel. Every addition is optional: the production dependency set is
 still `php` and `pushinbr/pam-contracts`.
 
-### Added: gaps found porting `buck-log-intelligence` (#213 to #223)
+### Added: gaps found porting a real Laravel application (#213 to #223)
 
 - `Http\JsonEncoding` and `App::jsonEncoding()`: the `json_encode()` flags of every JSON body
   Nimbus writes (`JsonEncoding::LARAVEL` for the bytes of Laravel's `JsonResponse`;
@@ -613,7 +613,7 @@ still `php` and `pushinbr/pam-contracts`.
 - `timezone` connection option, from `DB_TIMEZONE` or `APP_TIMEZONE` in
   `DatabaseConfig::fromEnvironment()`: the pgsql session `TimeZone` (set at connect), the mysql
   `time_zone`, and the zone the Arcano `datetime` typecast reads naive timestamps in (#215).
-- `RateLimit\RateLimiter` and `RateLimit\Limit`: named limiters (`for('buck', fn ($request) =>
+- `RateLimit\RateLimiter` and `RateLimit\Limit`: named limiters (`for('orders', fn ($request) =>
   Limit::perMinute(120)->by($id))`), fixed windows per second/minute/hour/day, `attempt()`,
   `hit()`, `tooManyAttempts()`, `availableIn()`, `clear()`; `ThrottleRequestsMiddleware` with
   `PendingRoute::rateLimit('name')`, `throttle(3, 1)`, the `throttle:name` and `throttle:3,1`

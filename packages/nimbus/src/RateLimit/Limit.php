@@ -11,7 +11,7 @@ use Pam\Http\Response;
  * A fixed-window limit, as Laravel's `Illuminate\Cache\RateLimiting\Limit`:
  *
  * ```php
- * $limiter->for('buck', fn (Request $request) => Limit::perMinute(120)->by($accountId));
+ * $limiter->for('orders', fn (Request $request) => Limit::perMinute(120)->by($accountId));
  * ```
  */
 final readonly class Limit
